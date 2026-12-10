@@ -60,6 +60,7 @@ MAX_AGE_SECONDS = 300            # 5 minutes
 
 # Telemetry log file
 TELEMETRY_LOG = Path.home() / "my_vision_robot/logs/telemetry.log"
+telemetry_log_handle = None #added 12/3/26 for power_down flush
 TELEMETRY_LOG_MAX_DAYS = 3 #open this back up to 30 days if you want to keep more history, but it will take up more space
 SECONDS_PER_DAY = 86400 #24 * 60 * 60
 
@@ -68,7 +69,7 @@ NAV_TOPIC = "/clearest_direction"
 NAV_COMMAND_INTERVAL_SEC = 0.8
 NAV_DEADBAND_DEG = 15.0   # was 6.0; includes 0° and ±10° (12:00, 11:00, 1:00)
 #NAV_MAX_SPEED_INCREMENT = 1.0 #added 09/03/26
-NAV_MAX_SPEED_INCREMENT = 2.0 #rev 11/23/26
+NAV_MAX_SPEED_INCREMENT = 1.0 #rev 11/25/26
 NAV_DEFAULT_TURN_RATE_DEGPERSEC = 45.0 #must match teensy DEFAULT_TURN_RATE_DEGPERSEC
 NAV_HANDSHAKE_PREFIXES = ("L", "R", "0", "1", "T", "5", "!" )  # add others if firmware blocks on them
 NAV_SEQ_CONTINUE_ON_FW_ABORT = True
@@ -82,6 +83,7 @@ AUTO_NAV_ON_START = False
 AUTO_NAV_MIN_WAIT_SEC = 5.0
 AUTO_NAV_REQUIRE_VISION = True
 AUTO_NAV_VISION_TIMEOUT_SEC = 30.0
+PI5_POWER_READY_ACK_TIMEOUT = 30.0
 
 #09/09/26 Added 'No Data' & 'Too Close' detection window values
 NO_DATA_DETECTION_WINDOW = 3  # frames
@@ -211,10 +213,12 @@ def telemetry_loop():
 
     global telemetry_running, ser, latest_imu_hdg
     global reported_left_speed, reported_right_speed
+    global telemetry_log_handle          # added for power-down flush
 
     TELEMETRY_LOG.parent.mkdir(parents=True, exist_ok=True)
 
     with open(TELEMETRY_LOG, "a", buffering=1) as logf:
+        telemetry_log_handle = logf      # expose the handle
         while True:
             if telemetry_running and ser and ser.is_open and ser.in_waiting:
                 try:
@@ -223,27 +227,28 @@ def telemetry_loop():
                         logf.write(line + "\n")
                         logf.flush()
 
-                        #pass any nav_seq control lines to the telemetry queue for wait_for_done()
+                        body = strip_teensy_ts(line)
 
-                        body = strip_teensy_ts(line) #added to avoid teensy timestamp in front of DONE/ACK/BUSY lines
+                        # Power-down request from Teensy
+                        if "!PI5_POWER_DISABLE" in body:
+                            prepare_for_power_down()
+                            send_raw("!PI5_POWER_DISABLE_ACK")
+                            # Teensy will cut power shortly after the ACK
+
                         if body.startswith(("M ")):
-                           nav_enabled= False          
+                           nav_enabled = False          
 
-                        if body.startswith(("DONE ", "ACK ", "BUSY ")):
-                            teensy_events.put(body)          # queue "DONE H", not "1016295 DONE H"
+                        if body.startswith(("DONE ", "ACK ", "BUSY ")) or "!PI5_POWER_READY_ACK" in body:
+                            teensy_events.put(body)
 
-                        #10/24/26 Added to notify main loop of '!STUCK_AHEAD' detection
                         if "!Stuck_Ahead" in body:
-                            drain_scan_queue()                  # clear any old scan data
-                            stuck_ahead_event.set()          # threading.Event created at module level
-                            # optional: also log it
+                            drain_scan_queue()
+                            stuck_ahead_event.set()
                             log("Teensy reports STUCK_AHEAD")
 
-                        #11/10/26 Added to notify main loop of '!OBSTACLE_AHEAD' detection
                         if "!Obstacle_Ahead" in body:
-                            drain_scan_queue()                  # clear any old scan data
-                            obstacle_ahead_event.set()          # threading.Event created at module level
-                            # optional: also log it
+                            drain_scan_queue()
+                            obstacle_ahead_event.set()
                             log("Teensy reports OBSTACLE_AHEAD")
 
                         if "IMU Heading" in body:
@@ -270,8 +275,6 @@ def telemetry_loop():
                             except (ValueError, IndexError):
                                 pass
 
-                        #10/24/26 Added to collect scan data for '!STUCK_AHEAD' detection
-                        # Collect scan data for any anomaly recovery scan
                         if "_SCAN_START" in body:
                             drain_scan_queue()
                             scan_rows = []
@@ -281,7 +284,6 @@ def telemetry_loop():
                             scan_queue.put(scan_rows)
                             scan_ready.set()
                         elif collecting:
-                            # parse a data line into (msec, dist, hdg) and append
                             parts = body.split()
                             if len(parts) >= 3:
                                 try:
@@ -290,8 +292,8 @@ def telemetry_loop():
                                     pass
                 except Exception as e:
                     print(f"[telemetry] {e}")
-            time.sleep(0.02)# ----------------------------------------------------------------------
-
+            time.sleep(0.02)
+        telemetry_log_handle = None      # clear when the with-block ends
 # Camera
 # ----------------------------------------------------------------------
 def start_camera():
@@ -1190,6 +1192,70 @@ def ensure_moving_before_tweak():
     if reported_left_speed == 0 and reported_right_speed == 0 and last_speed_increment < NAV_MAX_SPEED_INCREMENT:
         send_raw("8")
         last_speed_increment = 1
+
+import sys
+import time
+
+def prepare_for_power_down():
+    """Stop motors, exit nav/recovery, flush all logs, then return.
+    Caller is responsible for sending the ACK."""
+    global nav_enabled, recovery_in_progress, last_speed_increment
+    global telemetry_log_handle
+
+    log("PI5_POWER_DISABLE received – preparing for power down")
+
+    # Extra stop is harmless
+    send_raw("5")
+    last_speed_increment = 0
+
+    # Exit autonomous modes
+    nav_enabled = False
+    recovery_in_progress = False
+    stuck_ahead_event.clear()
+    obstacle_ahead_event.clear()
+
+    time.sleep(0.2)
+
+    # Flush Python’s own stdout/stderr (walle-tty.log)
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    # Flush the open telemetry log
+    if telemetry_log_handle:
+        try:
+            telemetry_log_handle.flush()
+        except Exception as e:
+            log(f"telemetry log flush error: {e}")
+
+    log("Safe state reached")   # this also closes/flushes nav.log
+#    send_raw("PI5_POWER_DISABLE_ACK")
+    
+
+def wait_for_pi5_power_ready_ack(timeout_sec: float = PI5_POWER_READY_ACK_TIMEOUT) -> bool:
+    """Send !PI5_POWER_READY once per second until ACK or timeout.
+    Returns True if ACK received."""
+    deadline = time.time() + timeout_sec
+    last_send = 0.0
+
+    while time.time() < deadline:
+        now = time.time()
+        if now - last_send >= 1.0:
+            send_raw("!PI5_POWER_READY")
+            last_send = now
+            log("TX → !PI5_POWER_READY")
+
+        # Check for ACK in the telemetry event queue
+        # (or a dedicated Event / flag set by telemetry_loop)
+        try:
+            line = teensy_events.get(timeout=0.1)
+            body = strip_teensy_ts(line)
+            if "!PI5_POWER_READY_ACK" in body:          # match whatever the Teensy actually sends
+                log("RX ← !PI5_POWER_READY_ACK")
+                return True
+        except queue.Empty:
+            pass
+
+    return False    
 # ----------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------
@@ -1224,18 +1290,27 @@ def main():
     t.start()
     log("Telemetry relay started")
 
-    # 4. ROS subscriber
+    # 4. 12/05/26 announce we are ready and wait for Teensy ACK
+    if wait_for_pi5_power_ready_ack(timeout_sec=10):
+        log("Teensy acknowledged !PI5_POWER_READY – entering AUTO")
+        enter_auto_mode("post-charge power-up")
+    else:
+        log("No !PI5_POWER_READY_ACK from Teensy – staying MANUAL")
+        enter_teensy_command_menu()
+        enter_manual_mode("startup (no ready ACK)")
+
+    # 5. ROS subscriber
     try:
         start_ros_subscriber()
     except Exception as e:
         log(f"ROS subscriber failed (nav will not work): {e}")
         log("Did you run: source ~/my_vision_robot/software/ros2/install/setup.bash ?")
 
-    # 5. OTA watcher thread
+    # 6. OTA watcher thread
     ota_thread = threading.Thread(target=ota_watcher_loop, daemon=True)
     ota_thread.start()
 
-    # 6. Stay MANUAL until operator types 'auto'
+    # 7. Stay MANUAL until operator types 'auto'
     has_tty = sys.stdin.isatty()
     if has_tty:
         log("Ready – MANUAL (type auto to navigate, M = manual, M or 5 to stop)")
@@ -1246,7 +1321,7 @@ def main():
         log("No TTY – keyboard unavailable; staying MANUAL (AUTO_NAV_ON_START=False)")
     threading.Thread(target=try_auto_nav, daemon=True).start()
 
-    # 7. Interactive loop
+    # 8. Interactive loop
     last_repeat_cmd = None
 
 
@@ -1344,7 +1419,7 @@ def main():
         if has_tty:
             prompt()
 
-    # Cleanup
+    # 9. Cleanup
     log("Shutting down WallE_5...")
     nav_enabled = False
     telemetry_running = False
