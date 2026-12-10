@@ -24,7 +24,7 @@ extern "C"
 #pragma region DEFINES
 //02/29/16 hardware defines
 //#define HDG_ONLY //added 06/11/23
-//#define NO_MOTORS
+#define NO_MOTORS
 //#define NO_MPU6050 //added 01/23/22
 //#define IR_HOMING_ONLY
 //#define NO_FRONT_LIDAR
@@ -75,6 +75,8 @@ const uint16_t TELEMETRY_PRINT_INTERVAL_MSEC = 1000; //added 09/25/23
 const uint32_t TELEMETRY_HEADER_PRINT_INTERVAL_MSEC = 50 * TELEMETRY_PRINT_INTERVAL_MSEC; //added 09/01/26
 const uint16_t STUCK_AHEAD_PRINT_INTERVAL_MSEC = 1000; //added 11/01/26 to suppress spamming the Pi5
 const uint16_t OBSTACLE_AHEAD_PRINT_INTERVAL_MSEC = 1000; //added 11/10/26 to suppress spamming the Pi5
+const uint8_t PI5_POWERDOWN_WAIT_SEC = 5;//added 11/30/26 
+const uint16_t CHG_STATUS_PRINT_INTERVAL_MSEC = 6000; //added 12/02/26 to throttle chg status prints
 
 elapsedMillis MsecSinceLastAdj; //added 05/24/22 for ParallelOrientation() routine
 elapsedMillis MsecSinceLastIRHomingAdj; //01/07/22 used for #ifdef IR_HOMING_ONLY block
@@ -86,6 +88,8 @@ elapsedMillis mSecSinceLastTelemetryUpdate; //09/25/23 added to reduce telemetry
 elapsedMillis mSecSinceLastTelemetryHeader; //09/25/23 added to reduce telemetry printout frequency
 elapsedMillis mSecSinceLastStuckAheadPrint; //11/01/26 added to suppress Pi5 spam
 elapsedMillis mSecSinceLastObstacleAheadPrint; //11/10/26 added to suppress Pi5 spam
+elapsedMillis mSecSinceLastChgStatusPrint; //12/02/26 added to throttle chging status prints
+elapsedMillis mSecSinceStartOfCharge; //12/02/26 added to manage charge timeout
 #pragma endregion TIME INTERVALS
 
 //#define IMU_HDG_CORRECTION_FACTOR 0.787401575 //added 10/03/26 this is 1/1.27, where 1.27 was derived from protractor vs IMUHdgDegVal readings
@@ -100,9 +104,7 @@ const float VOLTAGE_TO_CURRENT_RATIO = 1.f; //Used for both 'Total' and 'Run' se
 #pragma endregion ADC CONSTANTS
 
 #pragma region TELEMETRYSTRINGS
-//const char* LoopTelemHdrStr = "Time\tBattV\tTopI\tBotI\tChgI\tRearCm\tRearVar\tHdg";
-//const char* LoopTelemHdrStr = "Time\tBattV\tTopI\tBotI\tChgI\tRearCm\tRearVar\tHdg\t\tLspd\tRspd";
-const char* LoopTelemHdrStr = "Time\tBattV\tTopI\tBotI\tChgI\tFrontCm\tFrontVar\tHdg\t\tLspd\tRspd";
+const char* LoopTelemHdrStr = "Time\tBattV\tPi5I\tBotI\tChgI\tFrontCm\tFrontVar\tHdg\t\tLspd\tRspd";
 const char* IRHomingTelemStr = "Time\tBattV\tFin1\tFin2\tSteer\tPID_Out\t\tLSpd\tRSpd\tFrontD\tRearD";
 const char* IRHomingTelemStrNoPings = "Time\tBattV\tFin1\tFin2\tSteer\tPID_Out\t\tLSpd\tRSpd\n";
 
@@ -112,7 +114,7 @@ const char* LeftWallFollowTelemHdrStr = "\nSec\tLCen\tRCen\tDeg\tLF\tLR\tLStr\tF
 const char* RightWallFollowTelemHdrStr = "\nSec\t\tLCen\tRCen\t\tDeg\tRF\tRR\tRStV\tFront\tRear\tFVar\tRVar\tLSpd\tRSpd\tACODE\tTRKDIR\n";//10/13/24 chg 'Rstr' to 'RstV', added '\t's
 const char* LeftWallFollowTelemStr = "%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.2f\t%d\t%2.0f\t%2.0f\t%2.0f\t%d\t%d\t%s\t%s\n";//07/17/23 added Front/Rear dists, rem Rt steerval
 const char* RightWallFollowTelemStr = "%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.2f\t%d\t%2.0f\t%2.0f\t%2.0f\t%d\t%d\t%s\t%s\n";//07/17/23 added Front/Rear dists, rem Rt steerval
-const char* ChargingTelemStr = "ChgSec\tBattV\tTotalI\tRunI\tChgI\tbChging\n"; //rev 01/30/21
+const char* ChargingTelemStr = "ChgSec\tBattV\tTotalI\tRunI\tChgI\tPi5I\tbChgCon\tbChging\n"; //rev 01/30/21
 
 const char* PIDTuneHdrStr = "\nSec\tCen\tF\tR\tSteer\tcorrD\tadjF\tkP\tkI\tkD\tOut\tLSpd\tRSpd\n";
 const char* PIDTuneTelemStr = "%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%d\t%d\n";//07/22/23 Wall track PID tuning telemetry.
@@ -128,13 +130,16 @@ bool gl_bIsFirstLoopTelemetrySend = true;
 //const float LOW_BATT_THRESH_VOLTS = 7.8; //05/07/22 for debug
 const float LOW_BATT_THRESH_VOLTS = 8.2; //11/03/23 for debug
 //const long BATT_CHG_TIMEOUT_SEC = 36000; //10 HRS
-const uint16_t BATT_CHG_TIMEOUT_SEC = 12; //12/28/20 for test only 
+const uint16_t BATT_CHG_TIMEOUT_SEC = 120; //12/28/20 for test only 
 const float DEAD_BATT_THRESH_VOLTS = 6; //added 01/24/17
 //const float DEAD_BATT_THRESH_VOLTS = 8.4; //03/21/22 temp number for testing.  added 01/24/17
 const float FULL_BATT_VOLTS = 8.4; //added 03/17/18. Chg to 8.4 03/05/20
 const uint16_t MAX_DEAD_BATT_DETS = 3; //added 06/12/23 to suppress spurious dead battery detections
-const uint16_t MINIMUM_CHARGE_TIME_SEC = 10; //added 04/01/18
-const float FULL_BATT_CURRENT_THRESHOLD = 0.5; //amps chg to 0.5A 03/02/19 per https://www.fpaynter.com/2019/03/better-battery-charging-for-wall-e2/
+//const uint16_t MINIMUM_CHARGE_TIME_SEC = 3600; //added 04/01/18
+//const uint16_t MINIMUM_CHARGE_TIME_SEC = 60; //rev 12/01/26 for testing
+const uint16_t MINIMUM_CHARGE_TIME_SEC = 20; //rev 12/01/26 for testing
+//const float FULL_BATT_CURRENT_THRESHOLD = 0.5; //amps chg to 0.5A 03/02/19 per https://www.fpaynter.com/2019/03/better-battery-charging-for-wall-e2/
+const float FULL_BATT_CURRENT_THRESHOLD = 0.1; //12/01/26 for testing amps chg to 0.5A 03/02/19 per https://www.fpaynter.com/2019/03/better-battery-charging-for-wall-e2/
 const uint16_t IR_HOMING_TELEMETRY_SPACING_MSEC = 200; //added 04/23/20
 
 //battery fuel guage constants
@@ -233,13 +238,16 @@ const uint16_t _60PCT_LED_PIN = 30; //green
 const uint16_t _40PCT_LED_PIN = 29; //orange
 const uint16_t _20PCT_LED_PIN = 28; //red
 const uint16_t CHG_CONNECT_LED_PIN = 27;//brown
+const uint8_t PI5_POWER_CTRL_PIN = 3; //purple
+
 #pragma endregion CHG SUPP PINS
 
 #pragma region SENSOR PIN ASSIGNMENTS //ported from VL53L1X_Demo.ino
 const uint8_t XSHUT_PIN = 26;
 const uint8_t SW_BATT_VOLT_PIN = 15;
-const uint8_t I_TOP_PIN = 39;
-const uint8_t I_BOT_PIN = 17;
+//const uint8_t I_TOP_PIN = 39;
+const uint16_t PI5_CURR_PIN = 39; //connected to 1NA619 between SW battery and Pi5
+const uint8_t I_BOT_PIN = 17;//connected to 1NA619 between battery and bottom deck loads
 const uint8_t I_CHG_PIN = 16;
 const uint8_t LASER_PIN = 5;
 #pragma endregion SENSOR PIN ASSIGNMENTS
@@ -351,35 +359,11 @@ bool SpinTurn(bool b_ccw, float numDeg, float degPersec = DEFAULT_TURN_RATE_DEGP
 //06/01/24 chg int gl_Leftspeednum to uint16_t leftspeednum, int gl_Rightspeednum to uint16_t rightspeednum
 void RunBothMotorsMsec(bool bisFwd, int timeMsec = 500, uint16_t leftspeednum = MOTOR_SPEED_HALF, uint16_t rightspeednum = MOTOR_SPEED_HALF);
 bool RollingTurn(bool b_ccw, bool b_fwd, float numDeg, float Kp, float Ki, float Kd, float degPersec = DEFAULT_TURN_RATE_DEGPERSEC);
-//bool IsChargerConnected(bool curState = false);
 
 #pragma endregion HEADING_AND_RATE_BASED_TURN_PARAMETERS
 
 #pragma region ENUMS
 
-//enum AnomalyCode
-//{
-//  ANOMALY_NONE = 0,
-//  ANOMALY_STUCK_AHEAD,
-//  ANOMALY_STUCK_BEHIND,
-//  ANOMALY_OBSTACLE_AHEAD,
-//  ANOMALY_WALL_OFFSET_DIST_AHEAD,
-//  ANOMALY_OBSTACLE_BEHIND,
-//  ANOMALY_DEAD_BATTERY,
-//  ANOMALY_CHARGER_CONNECTED, //added 05/22/22
-//  ANOMALY_EXCESS_STEER_VAL, //added 05/19/23
-//  ANOMALY_IR_BEAM_AVAILABLE, //added 08/20/23
-//  ANOMALY_MIRRORED_SFC //added 01/21/24
-//};
-
-////08/23/23 unused names removed
-//const char* AnomalyStrArray[] = { "NONE", "STUCK_AHEAD", "STUCK_BEHIND", "OBSTACLE_AHEAD",
-//                                  "WALL_OFFSET_DIST_AHEAD","OBSTACLE_BEHIND",
-//                                  "DEAD_BATTERY", "CHARGER_CONNECTED",
-//                                  "EXCESS_STEER_VAL", "IR_BEAM_AVAILABLE", "MIRRORED_SURFACE"
-//};//02/08/23 added "OPEN_DOORWAY" 03/13/23 added "TRACKING_WRONG_WALL", 01/22/24 added "MIRRORED_SURFACE"
-
-//uint8_t gl_AnomalyCode = ANOMALY_NONE;
 AnomalyCode gl_AnomalyCode = ANOMALY_NONE;
 
 #pragma endregion ENUMS
@@ -388,12 +372,7 @@ AnomalyCode gl_AnomalyCode = ANOMALY_NONE;
 float gl_batteryVoltage;
 uint16_t gl_Leftspeednum = MOTOR_SPEED_OFF;
 uint16_t gl_Rightspeednum = MOTOR_SPEED_OFF;
-//uint16_t gl_Leftspeednum = MOTOR_SPEED_HALF;
-//uint16_t gl_Rightspeednum = MOTOR_SPEED_HALF;
 
-
-//int16_t gl_FinalLeftSpeed = 0;
-//int16_t gl_FinalRightSpeed = 0;
 
 //02/15/22 added from FourWD_WallE2_V12.ino
 float gl_Frontvar = 0;//chg to float 03/23/22
@@ -402,10 +381,8 @@ bool gl_bChgConnect = false;
 //Sensor data values
 //03/01/22 rev to store all dists in cm vs mm
 float gl_FrontCm; //added 10/24/20
-//Stream* gl_pSerPort = 0; //09/26/22 made global so can use everywhere.
 Print* gl_pSerPort = 0; //09/26/22 made global so can use everywhere.
 float gl_ElapsedSec = 0; //03/18/23
-elapsedMillis gl_ElapsedRunMillisec = 0; //03/18/23
 
 uint16_t gl_NumDeadBattDets = 0; //added 06/12/23 to suppress spurious dead battery detections
 
@@ -430,121 +407,21 @@ ulong Msec[RUN_TO_DAYLIGHT_ARRAY_SIZE];
 const uint16_t MIN_RUN_TO_DAYLIGHT_DIST_CM = 150;//added 10/14/23
 
 unsigned long prevTime = 0;
-//float gl_IMUHdgValDeg = 0.0; //c/o 09/28/26 using UpdateIMUValDeg instead
 float gl_Prev_HdgDeg = 0.0;
 bool gl_bMPU6050Ready = false;
 bool gl_bCFUI_Abort = false; //09/22/26 added to prevent SpinTurn() run-on after '5' sent to CheckForUserInput()
 
+bool gl_bPiPwrDownAckRcvd = false;
+bool gl_bPi5CurrentPowerState = true; //true = power ON
+bool gl_bPi5PreviousPowerState = true; //true = power ON
+
 #pragma endregion GLOBAL_VARIABLES
 
-const float GYRO_Z_SENSITIVITY = 131.0;
-const int STATIONARY_THRESHOLD = 120;
-const unsigned long STATIONARY_TIME = 2000;
+#pragma region MISCELLANEOUS_CONSTANTS
+const uint8_t CFUI_BUFFER_LENGTH = 50;//12/05/26
 
-unsigned long stillStartTimeMsec = 0;
-bool isStationary = false;
+#pragma endregion MISCELLANEOUS_CONSTANTS
 
-#define TURN_TERMINATION_ERROR_THRESHOLD 2.0
-
-struct SimplePID
-{
-  float kp = 5.0;      // increased for much stronger response
-  float ki = 0.008;
-  float kd = 1.0;
-  float integral = 0.0;
-  float prevError = 0.0;
-};
-
-SimplePID pid;
-
-//// ====================== SHARED HELPER ======================
-// ====================== turnDegrees() Must be here due to default param def ======================
-//void turnDegrees(float turnDeg, float targetDegPerSec = 15.0)
-//{
-//  updateHeadingAndStationaryReset(); //updates gl_IMUHdgValDeg
-//  float startHeading = gl_IMUHdgValDeg;
-//  float targetHeading = startHeading + turnDeg;
-//
-//  Serial.print("=== Starting turn to ");
-//  Serial.print(turnDeg, 1);
-//  Serial.print(" deg at ");
-//  Serial.print(targetDegPerSec, 1);
-//  Serial.println(" deg/s ===");
-//
-//  Serial.printf("Sec\tDeg\tError\tTgtR\tActR\tPID_PWM\n");
-//
-//  pid.integral = 0.0;
-//  pid.prevError = 0.0;
-//
-//  unsigned long turnStartTime = millis();
-//
-//
-//  //fwd half-speed, 
-//  //digitalWrite(LEFT_IN1, HIGH);
-//  //analogWrite(LEFT_IN2, 128);
-//  //digitalWrite(RIGHT_IN1, HIGH);
-//  //analogWrite(RIGHT_IN2, 128);
-//
-//  delay(1000);
-//
-//  //digitalWrite(LEFT_IN1, LOW);
-//  //digitalWrite(LEFT_IN2, LOW);
-//
-//  ////right motor runs backward slowly after stop
-//  //digitalWrite(RIGHT_IN1, LOW);
-//  //digitalWrite(RIGHT_IN2, LOW);
-//
-//  ////right motor runs forward at half speed after stop
-//  //digitalWrite(RIGHT_IN1, HIGH);
-//  //digitalWrite(RIGHT_IN2, HIGH);
-//
-//
-//  while (true)
-//  {
-//    updateHeadingAndStationaryReset();
-//
-//    float error = targetHeading - gl_IMUHdgValDeg;
-//
-//    float dt = (micros() - prevTime) / 1000000.0f;
-//    pid.integral += error * dt;
-//    float derivative = (error - pid.prevError) / dt;
-//    float pidOutput = pid.kp * error + pid.ki * pid.integral + pid.kd * derivative;
-//    pid.prevError = error;
-//
-//    // Drive motors with corrected direction
-//    //setMotor(LEFT_DIR_PIN, LEFT_PWM_PIN, -pidOutput);   // flipped
-//    //setMotor(RIGHT_DIR_PIN, RIGHT_PWM_PIN, pidOutput);   // flipped
-//
-//    RunBothMotorsBidirectional(int(-pidOutput), int(pidOutput));
-//
-//    static unsigned long lastTelemetry = 0;
-//    if (millis() - lastTelemetry >= 100)
-//    {
-//      Serial.printf("%lu\t%6.2f\t%6.2f\t%5.2f\t%5.2f\t%d\n",
-//        millis() / 1000, gl_IMUHdgValDeg, error, targetDegPerSec,
-//        (mpu.getRotationZ() / GYRO_Z_SENSITIVITY),
-//        (int)pidOutput);
-//      lastTelemetry = millis();
-//    }
-//
-//    if (abs(error) < TURN_TERMINATION_ERROR_THRESHOLD)
-//    {
-//      Serial.println("=== Turn complete ===");
-//      break;
-//    }
-//
-//    if (millis() - turnStartTime > 30000)
-//    {
-//      Serial.println("=== Turn timeout ===");
-//      break;
-//    }
-//  }
-//
-//  // Stop motors
-//  //analogWrite(LEFT_PWM_PIN, 0);
-//  //analogWrite(RIGHT_PWM_PIN, 0);
-//  delay(500);
-//}
 
 void setup()
 {
@@ -553,6 +430,8 @@ void setup()
 
   pinMode(LED_BUILTIN, OUTPUT);
   pinMode(XSHUT_PIN, OUTPUT);
+  pinMode(PI5_POWER_CTRL_PIN, OUTPUT);//added 11/30/26
+
 
 #pragma region Second Deck Pins
   //pinMode(RED_LASER_DIODE_PIN, OUTPUT);
@@ -560,28 +439,16 @@ void setup()
 #pragma endregion Second Deck Pins
 
 #pragma region Charge_Support_Pins
-  ////current sensor pins
-  //pinMode(RUN_CURR_PIN, INPUT); //02/24/19 now connected to 'Run Current' 1NA619 charge current sensor
-  //digitalWrite(RUN_CURR_PIN, LOW); //turn off the internal pullup resistor
+  digitalWrite(PI5_POWER_CTRL_PIN, HIGH); //enables Pi5 power
 
-  //pinMode(TOT_CURR_PIN, INPUT);//02/24/19 now connected to 'Total Current' 1NA619 charge current sensor
-  //digitalWrite(TOT_CURR_PIN, LOW); //turn off the internal pullup resistor
 
-  ////Battery Voltage Monitor pin
-  //pinMode(BATT_MON_PIN, INPUT);
-  ////digitalWrite(BATT_MON_PIN, LOW); //turn off the internal pullup resistor
-
-  //charge connect
-  //pinMode(CHG_CONNECT_PIN, INPUT_PULLUP);  //goes LOW when chg cable connected
-  //digitalWrite(CHG_CONNECT_PIN, HIGH); //01/09/22 needed now that InitAllPins() forces it LOW
-
-  ////charge connect status display pin (this will eventually be one of the LEDs on the rear LED panel)
-  //pinMode(CHG_CONNECT_LED_PIN, OUTPUT);  //12/16/20 lights LED when chg cable connected
-  //pinMode(_60PCT_LED_PIN, OUTPUT);
-  //pinMode(CHG_FIN_LED_PIN, OUTPUT);
-  //pinMode(_80PCT_LED_PIN, OUTPUT);
-  //pinMode(_40PCT_LED_PIN, OUTPUT);
-  //pinMode(_20PCT_LED_PIN, OUTPUT);
+  //charge connect status display pin (this will eventually be one of the LEDs on the rear LED panel)
+  pinMode(CHG_CONNECT_LED_PIN, OUTPUT);  //12/16/20 lights LED when chg cable connected
+  pinMode(_60PCT_LED_PIN, OUTPUT);
+  pinMode(CHG_FIN_LED_PIN, OUTPUT);
+  pinMode(_80PCT_LED_PIN, OUTPUT);
+  pinMode(_40PCT_LED_PIN, OUTPUT);
+  pinMode(_20PCT_LED_PIN, OUTPUT);
 
   Serial.printf("In setup() just before EnableAllRearLEDs\n");
 
@@ -593,8 +460,9 @@ void setup()
   pinMode(I_BOT_PIN, INPUT); //02/24/19 now connected to bottom deck 1NA619 charge current sensor
   digitalWrite(I_BOT_PIN, LOW); //turn off the internal pullup resistor
 
-  pinMode(I_TOP_PIN, INPUT);//02/24/19 now connected to top deck 1NA619 charge current sensor
-  digitalWrite(I_TOP_PIN, LOW); //turn off the internal pullup resistor
+  //pinMode(I_TOP_PIN, INPUT);//02/24/19 now connected to top deck 1NA619 charge current sensor
+  pinMode(PI5_CURR_PIN, INPUT);//02/24/19 now connected to top deck 1NA619 charge current sensor
+  digitalWrite(PI5_CURR_PIN, LOW); //turn off the internal pullup resistor
 
   pinMode(I_CHG_PIN, INPUT);//02/24/19 now connected to battery pack charge current sensor
   digitalWrite(I_CHG_PIN, LOW); //turn off the internal pullup resistor
@@ -639,12 +507,6 @@ void setup()
 
   // Optional diagnostic (will appear on both ports)
   gl_pSerPort->printf("gl_pSerPort now points to TeePrint (Serial + Serial1)\n");
-
-
-  ////02/25/23 added for Garmin LIDAR-Lite V4/LED use
-  //Serial2.begin(115200);
-  //delay(2000); //11/20/21 use fixed delay instead of waiting
-
 #pragma endregion SERIAL_PORTS
 
 #pragma region I2C_PORTS
@@ -776,21 +638,10 @@ void setup()
 
 void loop()
 {
-  //gl_pSerPort->printf("%lu: Top of loop() gl_AnomalyCode = %s\n", millis(), AnomalyStrArray[gl_AnomalyCode]);
-  //added so Pi5 can control robot motors
   CheckForUserInput();
-
-  //skip rest of loop() if in manual control
-  if (gl_AnomalyCode == AnomalyCode::ANOMALY_MANUAL_CONTROL)
-  {
-    return; //this returns to a hidden main() function, which calls loop() again
-  }
-
-  digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
 
   if (mSecSinceLastTelemetryUpdate >= TELEMETRY_PRINT_INTERVAL_MSEC)
   {
-    //mSecSinceLastTelemetryUpdate -= TELEMETRY_PRINT_INTERVAL_MSEC;
     mSecSinceLastTelemetryUpdate = 0; //11/01/26 bugfix
     if (gl_bIsFirstLoopTelemetrySend)
     {
@@ -803,42 +654,73 @@ void loop()
     SendTelemetry();
   }
 
-  UpdateAllEnvironmentParameters(); //added 10/13/26
-
-  //11/15/26 - dead code commented out
-  //if (gl_AnomalyCode == AnomalyCode::ANOMALY_OBSTACLE_AHEAD)
+  //skip rest of loop() if in manual control
+  //if (gl_AnomalyCode == AnomalyCode::ANOMALY_MANUAL_CONTROL)
   //{
-  //  //StopBothMotors();
-  //  gl_pSerPort->printf("!ANOMALY_OBSTACLE_AHEAD\n");//send status to Pi5
+  //  return; //this returns to a hidden main() function, which calls loop() again
   //}
 
-#ifndef NO_STUCK
-  if (IsStuckAhead() &&
-    gl_AnomalyCode == AnomalyCode::ANOMALY_NONE &&
-    mSecSinceLastStuckAheadPrint >= STUCK_AHEAD_PRINT_INTERVAL_MSEC)
-  {
-    mSecSinceLastStuckAheadPrint = 0;
-    gl_pSerPort->printf("%lu: !Stuck_Ahead\n", millis());
-  }
-#endif // NO_STUCK
+  digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
 
-#ifndef NO_OBSTACLE
-  if (IsObstacleAhead() && 
-    gl_AnomalyCode == AnomalyCode::ANOMALY_NONE &&
-    mSecSinceLastObstacleAheadPrint >= OBSTACLE_AHEAD_PRINT_INTERVAL_MSEC)
-  {
-    mSecSinceLastObstacleAheadPrint = 0;
-    gl_pSerPort->printf("%lu: !Obstacle_Ahead\n", millis());
-  }
-#endif // NO_OBSTACLE
+  UpdateAllEnvironmentParameters(); //added 10/13/26
 
-  //delay(200); //08/17/23 put in to make sure distances are current
+//DEBUG!!
+  gl_pSerPort->printf
+  (
+    "ChgConn, CurrPwr, PrevPwr = %d, %s, %s\n",
+    gl_bChgConnect,
+    (digitalRead(PI5_POWER_CTRL_PIN) == 1 ? "ON" : "OFF"), //same as gl_bPi5CurrentPowerState
+    (gl_bPi5PreviousPowerState ? "OFF" : "ON")
+  );
+//DEBUG!!
+
+
+  //added 11/30/26
+  if (gl_bChgConnect && digitalRead(PI5_POWER_CTRL_PIN) == HIGH)
+  {
+    //charger is connected - tell the Pi5 to shut down gracefully
+    gl_pSerPort->printf("!PI5_POWER_DISABLE\n"); //picked up by WallE_5.py telemetry_loop()
+
+    //Wait up to PI5_POWERDOWN_WAIT_SEC for !PI_POWER_DISABLE_ACK, then disable power
+    time_t wait_start_time = now();
+    while (now()-wait_start_time < PI5_POWERDOWN_WAIT_SEC && !PiPwrDownAckRcvd())
+    {
+      gl_pSerPort->printf("%lu: Waiting for !PI5_POWER_DISABLE_ACK from Pi5\n", millis()); 
+
+      CheckForUserInput();
+      delay(1000);
+    }
+
+    //at this point, ACK has been received or timeout has occurred 
+    if (PiPwrDownAckRcvd())
+    {
+      gl_pSerPort->printf("!PI5_POWER_DISABLE_ACK received from Pi5 - Disabling Pi5 Power\n"); 
+    }
+    else
+    {
+      Serial.printf("No ACK received from Pi5 Shutting down anyway\n");
+
+    }
+
+    Pi5PowerEnable(false); //LOW disables power
+    gl_pSerPort->printf("Pi5 shut down at %d:%d:%d\n", hour(), minute(), second());
+    gl_bPi5CurrentPowerState = gl_bPi5PreviousPowerState = false; //need this for power-up mgmnt
+    
+    MonitorChargeUntilDone();//this blocks until charge is complete
+    gl_pSerPort->printf("Pi5 started up at %d:%d:%d\n", hour(), minute(), second());
+    Pi5PowerEnable(true); //true/HIGH enables power
+
+    gl_bPi5CurrentPowerState = true; //need this for power-up comms spam suppression
+  }
+
+
+
+
   delay(MSEC_PER_DIST_UPDATE); //08/17/23 put in to make sure distances are current
 
 }
 
 
-////Added 08/04/26
 ////Added 08/04/26
 #pragma region MOTOR_SUPPORT
 //09/08/20 modified for DRV8871 motor driver
@@ -889,6 +771,9 @@ void MoveAhead(uint16_t leftspeednum, uint16_t rightspeednum)
 
 void StopBothMotors()
 {
+//DEBUG!!
+  //gl_pSerPort->printf("%lu: In StopBothMotors()\n", millis());
+//DEBUG!!
   StopLeftMotors();
   StopRightMotors();
 }
@@ -2201,8 +2086,8 @@ float GetAmps(int pin_number)
   float amps = volts * VOLTAGE_TO_CURRENT_RATIO;
 
   //DEBUG!!
-    //gl_pSerPort->printf("GetAmps(): reading, volts, amps = %d, %3.2f, %3.2f\n", 
-    //  reading, volts, amps);
+    //gl_pSerPort->printf("GetAmps(%d): reading, volts, amps = %d, %3.2f, %3.2f\n", 
+    //  pin_number, reading, volts, amps);
   //DEBUG!!
 
   return amps;
@@ -2226,7 +2111,6 @@ bool IsStillCharging()
 
   //DEBUG!!
 
-  //return (BattV < FULL_BATT_VOLTS && TotI - RunI > FULL_BATT_CURRENT_THRESHOLD);
   return (BattV < FULL_BATT_VOLTS && ChgI > FULL_BATT_CURRENT_THRESHOLD);
 
 }
@@ -2247,7 +2131,7 @@ bool IsChargerConnected(bool& curState)
   //  10/02/23 - chg input param from bool to bool& to synch output & gl_bChgConnected states
 
   uint16_t  adval = (uint16_t)analogRead(CHG_CONNECT_PIN);
-  //gl_pSerPort->printf("%lu: adval = %d\n", millis(), adval);
+  //gl_pSerPort->printf("%lu: IsChargerConnected - adval = %d\n", millis(), adval);
 
   if (adval <= CHG_CONNECTED_AVG_THRESHOLD) //low means 'connected'
   {
@@ -2255,7 +2139,7 @@ bool IsChargerConnected(bool& curState)
     //gl_pSerPort->printf("%lu: curState = %d, adval = %d, ConThresh = %d, disConThresh = %d retsatus = %d\n",
     //  millis(), curState, adval, CHG_CONNECTED_AVG_THRESHOLD, CHG_DISCONNECTED_AVG_THRESHOLD, retStatus);
   }
-  else if (adval >= CHG_DISCONNECTED_AVG_THRESHOLD)
+  else if (adval >= CHG_DISCONNECTED_AVG_THRESHOLD)//high means 'disconnected'
   {
     curState = false;
     //gl_pSerPort->printf("%lu: curState = %d, adval = %d, ConThresh = %d, disConThresh = %d retsatus = %d\n",
@@ -2294,10 +2178,13 @@ bool MonitorChargeUntilDone()
   //	02/06/21 repl bChgConn with ISR-managed bChgConnect
   //	04/02/21 added code to blink LED associated with current charge level
   //  01/02/22 ported to Wall-E3
+  //  12/02/26 rewrote so CheckForUserInput() gets called every 100ms vs 6 sec
 
 //Step1: Get current time & check for sufficient elapsed time
   int ElapsedChgTimeSec = 0;
-  float ElapsedChgTimeMin = 0; //added 05/02/20
+  //float ElapsedChgTimeMin = 0; //added 05/02/20
+  mSecSinceLastChgStatusPrint = 0;
+  mSecSinceStartOfCharge = 0;
 
   gl_pSerPort->println(ChargingTelemStr);  //moved here from main loop MODE_CHARGING case
 
@@ -2305,57 +2192,59 @@ bool MonitorChargeUntilDone()
   bool bChgConnect = true; //01/08/22 no longer using ISR
   EnableAllRearLEDs(false);
 
-  while (ElapsedChgTimeSec < MINIMUM_CHARGE_TIME_SEC ||
-    (bStillCharging
-      && ElapsedChgTimeSec < BATT_CHG_TIMEOUT_SEC
-      && bChgConnect)
-    )
+  while (mSecSinceStartOfCharge < MINIMUM_CHARGE_TIME_SEC * 1000 ||
+    (bStillCharging && mSecSinceStartOfCharge < BATT_CHG_TIMEOUT_SEC * 1000
+      && bChgConnect))
   {
+    CheckForUserInput(); //added 12/01/26
+
     //04/02/21 moved to 'fast' part of loop
     float BattV = GetBattVoltage();
-    //float TotI = GetAmps(TOT_CURR_PIN);
-    //float RunI = GetAmps(RUN_CURR_PIN);
+    float BotI = GetAmps(I_BOT_PIN);
     float ChgI = GetAmps(I_CHG_PIN);
+    float Pi5I = GetAmps(PI5_CURR_PIN);
 
-    UpdateChgStatusLEDs(BattV, bStillCharging); //updates 'fuel guage' LEDs 04/22/20 added bStillCharging to sig
+    UpdateChgStatusLEDs(BattV, bStillCharging); //updates 'fuel gauge' LEDs 04/22/20 added bStillCharging to sig
     bStillCharging = IsStillCharging(); //02/24/19 - now using 1NA169 current sensor
     bChgConnect = IsChargerConnected(gl_bChgConnect); //01/02/22 - wasn't being checked
 
     //05/02/20 rev to only print out 10 times/min
-    if (ElapsedChgTimeSec % 6 == 0)
+    if (mSecSinceLastChgStatusPrint >= CHG_STATUS_PRINT_INTERVAL_MSEC)
     {
-      ElapsedChgTimeMin = (float)ElapsedChgTimeSec / 60.f;
+      mSecSinceLastChgStatusPrint = 0;
 
       //gl_pSerPort->printf("%3.1f\t%2.4f\t%2.4f\t%2.4f\t%2.4f\t%s\n",
       //  ElapsedChgTimeMin, BattV, TotI, RunI, TotI - RunI, bChgConnect ? "TRUE" : "FALSE"); //rev 02/24/19 for 1Na169 sensor
-      gl_pSerPort->printf("%3.1f\t%2.4f\t%2.4f\t%s\n",
-        ElapsedChgTimeMin, BattV, ChgI, bChgConnect ? "TRUE" : "FALSE"); //rev 02/24/19 for 1Na169 sensor
+      gl_pSerPort->printf("%d\t\t%2.4f\t%2.4f\t%2.4f\t%2.4f\t%2.4f\t%s\t%s\n",
+        mSecSinceStartOfCharge / 1000, BattV, ChgI, BotI, ChgI, Pi5I, bChgConnect ? "TRUE" : "FALSE", bStillCharging ? "TRUE" : "FALSE"); //rev 02/24/19 for 1Na169 sensor
 
+      gl_pSerPort->printf("While(%s || (%s && %s && %s) with ElapsedChgTimeSec = %d\n",
+        mSecSinceStartOfCharge < MINIMUM_CHARGE_TIME_SEC * 1000 ? "TRUE" : "FALSE",
+        bStillCharging ? "TRUE" : "FALSE", mSecSinceStartOfCharge < MINIMUM_CHARGE_TIME_SEC * 1000? "TRUE":"FALSE",
+        bChgConnect ? "TRUE" : "FALSE", mSecSinceStartOfCharge/1000);
     }
 
-    CheckForUserInput(); //added 04/02/21
-    delay(1000); //one-second loop
-    ElapsedChgTimeSec++;
+    delay(100); //loop has to be fast for ChkForUserInput()
   }
 
   //Step2: Check for end-of-charge or failure (don't know what this would be yet...)
     //if charging ran over time, something went wrong
+    gl_pSerPort->printf("Outside 'while()' loop at %lu elapsed sec\n", mSecSinceStartOfCharge / 1000);
 
   time_t t = now();
   if (!bChgConnect) //charger unplugged
   {
-    Serial.printf("Charge connection dropped after %2.2f minutes at %d:%d:%d elapsed time\n", (float)(ElapsedChgTimeSec / 60.), hour(t), minute(t), second(t));
     gl_pSerPort->printf("Charge connection dropped after %2.2f minutes at %d:%d:%d elapsed time\n", (float)(ElapsedChgTimeSec / 60.), hour(t), minute(t), second(t));
     return false;
   }
-  else if (ElapsedChgTimeSec < BATT_CHG_TIMEOUT_SEC)
+  else if (ElapsedChgTimeSec < BATT_CHG_TIMEOUT_SEC && !bStillCharging)
   {
     gl_pSerPort->printf("Charging Completed Successfully in %2.2f minutes at %d:%d:%d elapsed time\n", (float)(ElapsedChgTimeSec / 60.), hour(t), minute(t), second(t));
     return true;
   }
   else
   {
-    gl_pSerPort->printf("Charging timout value of %2.2f minutes expired at\n", (float)(BATT_CHG_TIMEOUT_SEC / 60.), hour(t), minute(t), second(t));
+    gl_pSerPort->printf("Charging timeout value of %2.2f minutes expired at\n", (float)(BATT_CHG_TIMEOUT_SEC / 60.), hour(t), minute(t), second(t));
     return false;
   }
 }
@@ -2565,7 +2454,7 @@ void UpdateChgStatusLEDs(float battv, bool bStillCharging) //04/22/20 added bSti
       digitalWrite(_60PCT_LED_PIN, LOW); //solid
       digitalWrite(_80PCT_LED_PIN, LOW); //solid
       digitalWrite(CHG_FIN_LED_PIN, LOW); //solid
-      gl_pSerPort->printf("UpdateChgStatusLEDs: digitalWrite(CHG_FIN_LED_PIN, LOW)\n");
+      //gl_pSerPort->printf("UpdateChgStatusLEDs: digitalWrite(CHG_FIN_LED_PIN, LOW)\n");
     }
     else
     {
@@ -2591,13 +2480,10 @@ bool CheckForUserInput()
   //  11/04/23 chg to bool ret value so can use to exit calling while() loop if necessary
   //  08/07/26 rev to check for input on any serial port
 
-  //const int bufflen = 20; //10/22/26 rev to handle full-string commands, i.e. 'STUCK_SCAN'
-  const int bufflen = 50; //11/11/26 rev to handle "!OBSTACLE_AHEAD_SCAN"
+  const int bufflen = CFUI_BUFFER_LENGTH; //12/05/26 rev to use named const vs magic number
   char buff[bufflen];
   memset(buff, 0, bufflen);
-  //*byte incomingByte = 0; //moved here 11/21/21
 
-  //bool retval = true; //11/04/23 chg to bool ret value so can use to exit calling while() loop if necessary
   bool retval = false; //09/25/26 chg to 'false' to denote 'nothing avail on either port' situation 
 
   //  08/07/26 rev to check for input on any serial port
@@ -2605,7 +2491,6 @@ bool CheckForUserInput()
   {
     // read the incoming byte: relies on having 'Both CR & LF' enabled at the bottom of the serial port window
     Serial.readBytesUntil('\n', buff, sizeof(buff));
-    //*incomingByte = buff[0];
 
     // Convert to uppercase
     for (uint8_t i = 0; i < strlen(buff); i++)
@@ -2620,8 +2505,6 @@ bool CheckForUserInput()
     // say what you got: rev 09/25/26 to show entire string
     Serial.printf("\n%lu: in CheckForUserInput got %s from Serial\n", millis(), buff);
 
-    //09/27/22 now just call CheckForUserInput(incomingByte)
-    //retval = CheckForUserInput(incomingByte);
     retval = CheckForUserInput(buff); //09/25/26 rev to pass entire input string
   }
   else if (Serial1.available() > 0)
@@ -2660,24 +2543,27 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
   //  10/22/26 All input is now uppercase - no need for lowercase entries
   //  10/22/26 rev to accommodate full-string commands
   //  10/31/26 rev to use Serial1 only for the 'U' case
+  //  12/05/26 restrict serial commands when connected to charger to kill spam from Pi5
 
-  //const int bufflen = 10;
-  ////char buff[bufflen];
-  //memset(buff, 0, bufflen);
-
-  //byte incomingByte = 0;
   bool retval = true;
-  //int speed = 0; //added 09/24/26
 
-  //buff[0] = in_char;
-  //gl_pSerPort->printf("CheckForUserInput(char %c)\n", in_char);
+  //gl_pSerPort->printf("%lu: CheckForUserInput(%s)\n", millis(), buff);
 
-  //gl_pSerPort->printf("CheckForUserInput(%s)\n", buff);
-  gl_pSerPort->printf("%lu: CheckForUserInput(%s)\n", millis(), buff);
+  //gl_pSerPort->printf("top of switch: buff[0] = %c\n", buff[0]);
 
-  gl_pSerPort->printf("top of switch: buff[0] = %c\n", buff[0]);
-  //switch (in_char)
-  //switch (buff[0])
+  //12/05/26 added to kill spam from Pi5 when it is transitioning from OFF to ON
+  // note that this condition occurs ONLY when gl_bChgConnect == false &&
+  // gl_bPi5CurrentPowerState == ON (true) && gl_bPi5PreviousPowerState == OFF (false)
+  if (!gl_bChgConnect && gl_bPi5CurrentPowerState && !gl_bPi5PreviousPowerState)
+  {
+    //gl_pSerPort->printf("In 'allowed block' with buff = %s\n", buff);
+    bool allowed = (buff[0] == 'M') || (strcmp(buff, "!PI5_POWER_READY") == 0) 
+      || (strcmp(buff, "!PI5_POWER_DISABLE_ACK") == 0);
+    if (!allowed)
+    {
+      return false;
+    }
+  }
   switch (buff[0])
   {
     //---------------------------------------------------------------------
@@ -2720,11 +2606,8 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
     //---------------------------------------------------------------------
     // Interactive Command Mode
     //---------------------------------------------------------------------
-  //case 0x43: // 'C'
-  //case 'C':
   case 'M': //10/25/26 changed to 'M'anual mode to be symmetric with new 'A'uto mode 
-  //case 0x63: // 'c'
-  {//needed to avoid "crosses initialization of int speed" compiler error
+  {//'{' needed to avoid "crosses initialization of int speed" compiler error
     gl_AnomalyCode = AnomalyCode::ANOMALY_MANUAL_CONTROL; //10/23/26 interrupts any ongoing sequences like scans
     gl_pSerPort->printf("%lu: DONE MANUAL\n", millis());
     gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_MANUAL_CONTROL: Stopping Motors\n\n");
@@ -2762,7 +2645,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
 
   case 'A': //Auto mode added 10/25/26
     gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
-    gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_NONE\n\n");
+    gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_NONE\n");
     InitFrontDistArray(); //added 10/28/26
     break;
 //-------------------------------------------------
@@ -3029,6 +2912,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
     break;
 
   case '5':   // Stop
+  {
     gl_pSerPort->printf(F("%lu ACK 5\n"), millis()); //added 'ACK' & 'DONE' to '5'(stop) cmd
 
     StopBothMotors(); //09/14/26 moved above printout
@@ -3043,6 +2927,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
     gl_pSerPort->printf(F("%lu DONE 5\n"), millis());
 
     break;
+  }
 
     //-------------------------------------------------
     // Direction
@@ -3064,64 +2949,53 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
     //10/22/26 '!' case added to accommodate arbitrary strings (i.e. 'STUCK_SCAN')
   case '!':
   {
-    int bufflen = strlen(buff);
-    gl_pSerPort->printf(F("%lu: 'In '!' case with buff = %s with length %d\n"), millis(), buff, bufflen);
+    UpdateAllEnvironmentParameters(); //added 11/23/26 to ameliorate loop() starvation
 
-    //11/13/26 commented out.  gl_AnomalyCode now set in StuckOrObstacleRecovery()
-    //// !STUCK_ACK  (optional but recommended – stops alerts before the scan)
-    //if (strcmp(buff, "!STUCK_AHEAD_ACK") == 0)
-    //{
-    //  gl_AnomalyCode = AnomalyCode::ANOMALY_STUCK_AHEAD;
-    //  gl_pSerPort->printf(F("%lu: DONE !STUCK_AHEAD_ACK\n"), millis());
-    //}
+    //int bufflen = strlen(buff);
+    //gl_pSerPort->printf(F("%lu: 'In '!' case with buff = %s with length %d\n"), millis(), buff, bufflen);
+
 
     if (strcmp(buff, "!STUCK_AHEAD_SCAN") == 0)
     {
       StuckOrObstacleRecovery(AnomalyCode::ANOMALY_STUCK_AHEAD); //11/10/26 new helper function
     }
 
-    if (strcmp(buff, "!STUCK_AHEAD_CLEAR") == 0)
+    else if (strcmp(buff, "!STUCK_AHEAD_CLEAR") == 0)
     {
       gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
       InitFrontDistArray();
       gl_pSerPort->printf(F("%lu: DONE !STUCK_AHEAD_CLEAR\n"), millis());
     }
 
-    //11/13/26 commented out.  gl_AnomalyCode now set in StuckOrObstacleRecovery()
-    ////11/10/26 added to handle ANOMALY_OBSTACLE_AHEAD case
-    //if (strcmp(buff, "!OBSTACLE_AHEAD_ACK") == 0)
-    //{
-    //  gl_AnomalyCode = AnomalyCode::ANOMALY_OBSTACLE_AHEAD;
-    //  gl_pSerPort->printf(F("%lu: DONE !OBSTACLE_AHEAD_ACK\n"), millis());
-    //}
-
-    if (strcmp(buff, "!OBSTACLE_AHEAD_SCAN") == 0)
+    else if (strcmp(buff, "!OBSTACLE_AHEAD_SCAN") == 0)
     {
       StuckOrObstacleRecovery(AnomalyCode::ANOMALY_OBSTACLE_AHEAD); //11/10/26 new helper function
     }
 
-    if (strcmp(buff, "!OBSTACLE_AHEAD_CLEAR") == 0)
+    else if (strcmp(buff, "!OBSTACLE_AHEAD_CLEAR") == 0)
     {
       gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
       InitFrontDistArray();
       gl_pSerPort->printf(F("%lu: DONE !OBSTACLE_AHEAD_CLEAR\n"), millis());
     }
 
-    //11/10/26: the plan for 'obstacle_ahead' is to use the exact same 
-    //rotary scan as used for 'stuck_ahead'
-
-    if (strcmp(buff, "!TEENSY_TIME") == 0) //10/29/26 bugfix
+    else if (strcmp(buff, "!TEENSY_TIME") == 0) //10/29/26 bugfix
     {
       gl_pSerPort->printf(F("%lu: !TEENSY_TIME = %lu\n"), millis(), millis());
     }
 
-    if (strcmp(buff, "!RESET_FRONT_ARRAY") == 0) //10/29/26 bugfix
+    else if (strcmp(buff, "!TEENSY_SPEEDS") == 0) //added 11/23/26 to fix 'wiggle-waggle' problem
+    {
+      gl_pSerPort->printf(F("%lu: !TEENSY_SPEEDS = %d, %d\n"), millis(), gl_Leftspeednum, gl_Rightspeednum);
+    }
+
+    else if (strcmp(buff, "!RESET_FRONT_ARRAY") == 0) //10/29/26 bugfix
     {
       InitFrontDistArray();
       gl_pSerPort->printf(F("%lu: DONE !RESET_FRONT_ARRAY\n"), millis());
     }
 
-    if (strcmp(buff, "!REVERSE") == 0) //added 10/29/26
+    else if (strcmp(buff, "!REVERSE") == 0) //added 10/29/26
     {
       gl_pSerPort->printf(F("%lu: Setting both motors to reverse\n"), millis());
       gl_bIsForwardDir = false;
@@ -3129,7 +3003,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
       gl_pSerPort->printf(F("%lu DONE !REVERSE\n"), millis());//'.' isn't recognized by Pi5
     }
 
-    if (strcmp(buff, "!FORWARD") == 0) //added 10/29/26
+    else if (strcmp(buff, "!FORWARD") == 0) //added 10/29/26
     {
       gl_pSerPort->printf(F("%lu: Setting both motors to forward\n"), millis());
       gl_bIsForwardDir = true;
@@ -3137,8 +3011,8 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
       gl_pSerPort->printf(F("%lu DONE !FORWARD\n"), millis());//'.' isn't recognized by Pi5
     }
 
-    if (strncmp(buff, "!TWEAK_", 7) == 0) 
-{
+    else if (strncmp(buff, "!TWEAK_", 7) == 0)
+    {
       char dir = buff[7];                     // 'L' or 'R'
       float deg = atof(buff + 8);             // rest of string → float
       if (deg < 0) deg = -deg;                // always positive magnitude
@@ -3153,8 +3027,25 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
       return true;
     }
 
+    else if (strcmp(buff, "!PI5_POWER_DISABLE_ACK") == 0) //added 11/29/26
+    {
+      gl_bPiPwrDownAckRcvd = true; //this allows Teensy to shut down the Pi5
+      //gl_pSerPort->printf(F("%lu: !PI5_POWER_DISABLE_ACK Received!\n"), millis()); //this tells Pi5 to shutdown after ACKing
+    }
+
+    else if (strcmp(buff, "!PI5_POWER_READY") == 0) //added 12/05/26
+    {
+      gl_pSerPort->printf(F("%lu: !PI5_POWER_READY_ACK\n"), millis());
+      gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
+      gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_NONE\n");
+      InitFrontDistArray(); //added 10/28/26
+      gl_bPi5CurrentPowerState = gl_bPi5PreviousPowerState = true; //made it through the transition!
+    }
+
     break;
-  }
+
+  } //Case '!'
+
   default:
     // Unknown top-level character – stop motors
     gl_pSerPort->printf(F("Unknown top-level character: '%c' - Stopping Motors\n"), buff[0]);
@@ -3163,7 +3054,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
   } // end outer switch
 
 
-  gl_pSerPort->printf(F("%lu: At exit from CheckForUserInput(), retval = %s\n"), millis(), retval? "TRUE": "FALSE");
+  //gl_pSerPort->printf(F("%lu: At exit from CheckForUserInput(), retval = %s\n"), millis(), retval? "TRUE": "FALSE");
   return retval;
 }
 #pragma endregion OTA & DIRECT MOTOR CONTROL
@@ -3205,6 +3096,7 @@ bool SpinTurn(bool b_ccw, float numDeg, float degPersec, bool stopAtEnd) //11/07
   //11/07/26 store starting motor speeds & dirs in case it is needed at end.
   uint16_t leftmotorspeed = gl_Leftspeednum;
   uint16_t rightmotorspeed = gl_Rightspeednum;
+  //gl_pSerPort->printf("At SpinTurn() top: stored starting speeds are %d, %d\n", leftmotorspeed, rightmotorspeed);
   bool b_RightMotorForward = IsRightMotorForward();
   bool b_LeftMotorForward = IsLeftMotorForward();
 
@@ -3435,6 +3327,7 @@ bool SpinTurn(bool b_ccw, float numDeg, float degPersec, bool stopAtEnd) //11/07
   }
   else
   {
+    //gl_pSerPort->printf("stopAtEnd = false - setting speeds to %d, %d\n", leftmotorspeed, rightmotorspeed);
     SetLeftMotorDirAndSpeed(b_LeftMotorForward, leftmotorspeed);
     SetRightMotorDirAndSpeed(b_RightMotorForward, rightmotorspeed);
   }
@@ -3600,81 +3493,6 @@ float GetHdgMatchVal(float tgt_deg, float cur_deg)
   return abs(match_ratio);
 }
 
- //10/04/26 modified per Grok to properly scale raw IMU headings
-//float UpdateIMUHdgValDeg()
-//{
-//  //Purpose: Get latest yaw (heading) value from IMU
-//  //Inputs: None.  This function should only be called after mpu.dmpPacketAvailable() returns TRUE
-//  //Outputs: 
-//  //	returns true if successful, otherwise false
-//  //	IMUHdgValDeg updated on success
-//  //Plan:
-//  //Step1: check for overflow and reset the FIFO if it occurs. In this case, wait for new packet
-//  //Step2: read all available packets to get to latest data
-//  //Step3: 10/05/26: calculate delta from last raw heading value
-//  //Step4: 10/05/26: scale delta by correction factor (1/1.27)
-//  //Step5: 10/05/26: add scaled delta to last adjusted value to produce current corrected heading
-//  //Step6: update IMUHdgValDeg with latest corrected heading after adjusting for 180/-179 split
-//  //Notes:
-//  //	10/08/19 changed return type to boolean
-//  //	10/08/19 no longer need mpuIntStatus
-//  //	10/21/19 completely rewritten to use Homer's algorithm
-//  //	05/05/20 changed return type to float vs bool.
-//  //  06/13/23 added code to update gl_HdgHistoryArray for 'spinning' condx detection
-//  //  10/04/26 added Grok code to properly correct raw IMU headings
-//
-//  //10/04/26 static makes them survive across calls for as long as the Teensy is powered
-//  static float prevRawDeg = 0;
-//  static float continuousDeg = 0;
-//  static bool haveYaw = false;
-//
-//  int flag = GetCurrentFIFOPacket(fifoBuffer, packetSize, MAX_GETPACKET_LOOPS); //get the latest mpu packet
-//
-//  if (flag != 0) //0 = error exit, 1 = normal exit, 2 = recovered from an overflow
-//  {
-//    // display Euler angles in degrees
-//    mpu.dmpGetQuaternion(&q, fifoBuffer);
-//    mpu.dmpGetGravity(&gravity, &q);
-//    mpu.dmpGetYawPitchRoll(ypr, &q, &gravity);
-//
-//    //compute the yaw value
-//
-//    //10/03/26 added fudge factor to synch IMU output with physical reality
-//    float rawDeg = ypr[0] * 180.0f / M_PI;   // still -180 to +180
-//
-//    if (!haveYaw) 
-//    {
-//      prevRawDeg = rawDeg;
-//      continuousDeg = 0;    // heading at power-up is 0
-//      haveYaw = true;
-//    }
-//    else 
-//    {
-//      float step = rawDeg - prevRawDeg;
-//      if (step > 180.0f)  step -= 360.0f;   // crossed the fold backward
-//      if (step < -180.0f) step += 360.0f;   // crossed the fold forward
-//      continuousDeg += step * IMU_HDG_CORRECTION_FACTOR; //1.27 is the long scale from the protractor
-//      prevRawDeg = rawDeg;
-//    }
-//
-//    IMUHdgValDeg = continuousDeg;
-//    while (IMUHdgValDeg > 180.0f)  IMUHdgValDeg -= 360.0f;
-//    while (IMUHdgValDeg < -180.0f) IMUHdgValDeg += 360.0f;
-//  }
-//
-//  //06/13/23 added to update gl_HdgHistoryArray for 'spinning' condx detection
-//  //all array entries bumped up one, with most recent value at i = HEADING_HISTORY_ARRAY_SIZE-1
-//  for (uint16_t i = 1; i < HEADING_HISTORY_ARRAY_SIZE; i++)
-//  {
-//    gl_HdgHistoryArray[i - 1] = gl_HdgHistoryArray[i];
-//    //gl_pSerPort->printf("gl_HdgHistoryArray[%d] = %2.2f\n", i, gl_HdgHistoryArray[i]);
-//  }
-//  gl_HdgHistoryArray[HEADING_HISTORY_ARRAY_SIZE - 1] = IMUHdgValDeg;
-//
-//
-//  return IMUHdgValDeg;//05/05/20 now returns updated value for use convenience
-//}
-
 float UpdateIMUHdgValDeg()
 {
   //Purpose: Get latest yaw (heading) value from IMU
@@ -3778,286 +3596,14 @@ uint8_t GetCurrentFIFOPacket(uint8_t* data, uint8_t length, uint16_t max_loops)
   return 1;
 }
 
-//bool RollingTurn(bool b_ccw, bool b_fwd, float numDeg, float Kp, float Ki, float Kd, float degPersec) //04/25/21 added turn-rate arg (default = TURN_RATE_TARGET_DEGPERSEC)
+//void InitHeadingHistoryArray()
 //{
-//  //Purpose: Make a numDeg CW or CCW 'rolling' turn
-//  //Inputs:
-//  //	b_ccw - True if turn is to be ccw, false otherwise
-//  //	numDeg - angle to be swept out in the turn
-//  //	ROLLING_TURN_MAX_SEC_PER_DEG = const used to generate timeout proportional to turn deg
-//  //	IMUHdgValDeg = IMU heading value updated by UpdateIMUHdgValDeg() //11/02/20 now updated in ISR
-//  //	degPerSec = float value denoting desired turn rate
-//  //  Kp, Ki, Kd = PID parameters
-//  //Plan:
-//  //	Step1: Get current heading as starting point
-//  //	Step2: Disable TIMER5 interrupts
-//  //	Step3: Compute new target value & timeout value
-//  //	Step4: Run motors until target reached, using inline PID algorithm to control turn rate
-//  //	Step5: Re-enable TIMER5 interrupts
-//  //Notes:
-//  //	06/06/21 we-written to remove PID library - now uses custom 'PIDCalcs()' function
-//  //	06/06/21 added re-try for 180.00 return from IMU - could be bad value
-//  //	06/11/21 added code to correct dHdg errors due to 179/-179 transition & bad IMU values
-//  //	06/12/21 cleaned up & commented out debug code
-//  //	11/14/21 removed 'first time skip' block; added motor start before entering loop
-//  //  03/22/22 added code to ensure numDeg >= 0
-//  //  06/01/22 now using MOTOR_SPEED_HALF for max motor speed and MOTOR_SPEED_OFF for low end
-//  //  12/03/22 copied from 'SpinTurn()' and adapted for 'rolling turn' algorithm
-//  //  12/05/22 added 'isFwd' to signature, and added code to support backwards rolling turns
-//  //  02/03/23 copied here from WallE3_RollingTurn_V1
-//
-//  float tgt_deg;
-//  float timeout_sec;
-//  bool bDoneTurning = false;
-//  bool bTimedOut = false;
-//  bool bResult = true; //04/21/20 added so will be only one exit point
-//
-//  numDeg = abs(numDeg);//  03/22/22 added to ensure numDeg >= 0
-//  //DEBUG!!
-//  //gl_pSerPort->printf("In RollingTurn(%s, %s, %2.2f, %2.2f) with PID = (%2.1f,%2.1f,%2.1f)\n",
-//  //  b_ccw == TURNDIR_CCW ? "CCW" : "CW", b_fwd == FWD_DIR ? "FWD" : "REV", numDeg, degPersec,
-//  //  Kp, Ki, Kd);
-//  //DEBUG!!
-//
-//  //no need to continue if the IMU isn't available
-//  if (!dmpReady)
+//  for (uint16_t i = 0; i < HEADING_HISTORY_ARRAY_SIZE; i++)
 //  {
-//    Serial.printf("DMP Failure - returning FALSE\n");
-//    return false;
+//    gl_HdgHistoryArray[i] = 0;
 //  }
 //
-//  //Step1: Get current heading as starting point
-//    //06/06/21 it is possible for IMU to return 180.00 on failure
-//    //so try again.  If it really IS 180, then 
-//    //it will eventually time out and go on
-//
-//  //08/26/21 re-wrote using 3-value array to make sure initial heading is a steady value
-//  UpdateIMUHdgValDeg();
-//
-//  int retries = 0;
-//  if ((IMUHdgValDeg == 180.f || IMUHdgValDeg == 0.f) && retries < 5)
-//  {
-//    //DEBUG!!
-//    //gl_pSerPort->printf("Got 180.00 or 0.00 exactly (%2.3f) from IMU - retrying %d...\n", IMUHdgValDeg, retries);
-//    //DEBUG!!
-//    UpdateIMUHdgValDeg();
-//    retries++;
-//    delay(100);
-//  }
-//
-//  //Step2: Compute new target value & timeout value
-//  timeout_sec = 2 * numDeg / degPersec; //05/29/21 rev to use new turn rate parmeter
-//
-//  //05/17/20 limit timeout_sec to 1 sec or more
-//  timeout_sec = (timeout_sec < 1) ? 1.f : timeout_sec;
-//
-//  //12/05/19 added #define back in to manage which direction increases yaw values
-//#ifdef MPU6050_CCW_INCREASES_YAWVAL
-//  tgt_deg = b_ccw ? IMUHdgValDeg + numDeg : IMUHdgValDeg - numDeg;
-//#else
-//  tgt_deg = b_ccw ? IMUHdgValDeg - numDeg : IMUHdgValDeg + numDeg;
-//
-//#endif // MPU6050_CCW_INCREASES_YAWVAL
-//
-//  //correct for -180/180 transition
-//  if (tgt_deg < -180)
-//  {
-//    tgt_deg += 360;
-//  }
-//
-//  //07/29/19 bugfix
-//  if (tgt_deg > 180)
-//  {
-//    tgt_deg -= 360;
-//  }
-//
-//  //DEBUG!!
-//  //gl_pSerPort->printf("Init hdg = %4.2f deg, Turn = %4.2f  deg, tgt = %4.2f deg, timeout = %4.2f sec\n\n",
-//  //  IMUHdgValDeg, numDeg, tgt_deg, timeout_sec);
-//  //DEBUG!!
-//
-//  float curHdgMatchVal = 0;
-//
-//  //09/08/18 added to bolster end-of-turn detection
-//  float prevHdgMatchVal = 0;
-//  float matchSlope = 0;
-//
-//  //Step3: Run motors until target reached, using PID algorithm to control turn rate
-//  Prev_HdgDeg = IMUHdgValDeg; //06/10/21 synch Prev_HdgDeg & IMUHdgValDeg just before entering loop
-//
-//  elapsedMillis mSecSinceTurnStart = 0;
-//  MsecSinceLastTurnRateUpdate = 0;
-//  float lastError = 0;
-//  float lastInput = 0;
-//  float lastIval = 0;
-//  float lastDerror = 0;
-//
-//  //DEBUG!!
-//  //gl_pSerPort->printf("Msec\tHdg\tPrvHdg\tdHdg\tRate\ttgtDPS\terr\tKp*err\tIval\tKd*Derr\tOut\tspeed\tMatch\tSlope\n");
-//  //DEBUG!!
-//
-//  float avgrate = 0;
-//  uint16_t numrates = 0;
-//
-//  while (!bDoneTurning && !bTimedOut)
-//  {
-//    //11/06/20 now just loops between PID calcs
-//    CheckForUserInput();
-//
-//    if (MsecSinceLastTurnRateUpdate >= TURN_RATE_UPDATE_INTERVAL_MSEC)
-//    {
-//      MsecSinceLastTurnRateUpdate -= TURN_RATE_UPDATE_INTERVAL_MSEC;
-//
-//      UpdateIMUHdgValDeg(); //update IMUHdgValDeg
-//
-//      float dHdg = IMUHdgValDeg - Prev_HdgDeg;
-//      if (dHdg > 180)
-//      {
-//        dHdg -= 360;
-//        //Serial.printf("dHdg > 180 - subtracting 360\n");
-//      }
-//      else if (dHdg < -180)
-//      {
-//        dHdg += 360;
-//        //Serial.printf("dHdg < -180 - adding 360\n");
-//      }
-//
-//      //watch for turn rates that are wildly off
-//      float rate = abs(1000 * dHdg / TURN_RATE_UPDATE_INTERVAL_MSEC);
-//      avgrate += rate;
-//      numrates++;
-//
-//      //if (rate > 3 * degPersec)
-//      //{
-//      //	//DEBUG!!
-//      //	Serial.printf("hdg/prevhdg/dHdg/rate = %2.2f\t%2.2f\t%2.2f\t%2.2f, excessive rate - replacing with %2.2f\n", IMUHdgValDeg, Prev_HdgDeg, dHdg, rate, degPersec);
-//      //	//DEBUG!!
-//      //	rate = degPersec;
-//      //}
-//
-//      //02/05/22 sampleTime removed from signature
-//      TurnRatePIDOutput = PIDCalcs(rate, degPersec, lastError, lastInput, lastIval, lastDerror, Kp, Ki, Kd);
-//
-//      int speed = 0;
-//
-//      //05/31/22 now using MOTOR_SPEED_HALF for max motor speed
-//      //06/01/22 and MOTOR_SPEED_OFF for low end
-//      speed = (TurnRatePIDOutput > MOTOR_SPEED_HALF) ? MOTOR_SPEED_HALF : (int)TurnRatePIDOutput;
-//      speed = (TurnRatePIDOutput <= MOTOR_SPEED_OFF) ? MOTOR_SPEED_OFF : (int)TurnRatePIDOutput;
-//
-//
-//      //gl_pSerPort->printf("In RollingTurn in %s section\n", b_fwd == FWD_DIR ? "FWD" : "REV");
-//
-//      if (b_ccw)
-//      {
-//        if (b_fwd)
-//        {
-//          //this is the "1 1" case CCW & Fwd; rt motor fwd fast, left motor fwd slow
-//          //gl_pSerPort->printf("In RollingTurn in 1 1 Case\n");
-//          SetLeftMotorDirAndSpeed(true, MOTOR_SPEED_LOW - speed);
-//          SetRightMotorDirAndSpeed(true, MOTOR_SPEED_LOW + speed);
-//        }
-//        else
-//        {
-//          //gl_pSerPort->printf("In RollingTurn in 1 0 Case\n");
-//          //this is the "1 0" case CCW & Rev; rt motor rev slow, left motor rev fast
-//          SetLeftMotorDirAndSpeed(false, MOTOR_SPEED_LOW + speed);
-//          SetRightMotorDirAndSpeed(false, MOTOR_SPEED_LOW - speed);
-//        }
-//      }
-//      else //must be CW
-//      {
-//        if (b_fwd)
-//        {
-//          //gl_pSerPort->printf("In RollingTurn in 0 1 Case\n");
-//          //this is the "0 1" case CW & Fwd; rt motor fwd slow, left motor fwd fast
-//          SetLeftMotorDirAndSpeed(true, MOTOR_SPEED_LOW + speed);
-//          SetRightMotorDirAndSpeed(true, MOTOR_SPEED_LOW - speed);
-//        }
-//        else
-//        {
-//          //gl_pSerPort->printf("In RollingTurn in 0 0 Case\n");
-//          //this is the "0 0" case CW & Rev; rt motor rev fast, left motor rev slow
-//          SetLeftMotorDirAndSpeed(false, MOTOR_SPEED_LOW - speed);
-//          SetRightMotorDirAndSpeed(false, MOTOR_SPEED_LOW + speed);
-//        }
-//      }
-//
-//      //check for nearly there and all the way there
-//      curHdgMatchVal = GetHdgMatchVal(tgt_deg, IMUHdgValDeg);
-//      matchSlope = curHdgMatchVal - prevHdgMatchVal;
-//
-//      //DEBUG!!
-//      //gl_pSerPort->printf("%lu\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%2.1f\t%d\t%2.1f\t%2.1f\n",
-//      //  millis(),
-//      //  IMUHdgValDeg,
-//      //  Prev_HdgDeg,
-//      //  dHdg,
-//      //  rate,
-//      //  degPersec,
-//      //  lastError,
-//      //  Kp * lastError,
-//      //  lastIval,
-//      //  Kd * lastDerror,
-//      //  TurnRatePIDOutput,
-//      //  speed,
-//      //  curHdgMatchVal,
-//      //  matchSlope);
-//      //DEBUG!!
-//
-//      Prev_HdgDeg = IMUHdgValDeg; //re-synch prev to curr hdg for next time
-//
-//      //look for full match
-//      bDoneTurning = (curHdgMatchVal >= HDG_FULL_MATCH_VAL
-//        || (prevHdgMatchVal >= HDG_MIN_MATCH_VAL && matchSlope <= -0.01)); //have to use < vs <= as slope == 0 at start
-//
-//      //Serial.printf("curHdgMatchVal = %2.2f, prevHdgMatchVal = %2.2f, matchslope = %2.2f, bDoneTurning = %d\n",
-//      //	curHdgMatchVal,
-//      //	prevHdgMatchVal,
-//      //	matchSlope,
-//      //	bDoneTurning);
-//
-//      prevHdgMatchVal = curHdgMatchVal; //07/31/21 moved below bDoneTurning chk so can use prevHdgMatchVal vs curHdgMatchVal in slope check
-//
-//      bTimedOut = (mSecSinceTurnStart > timeout_sec * 1000);
-//
-//      if (bTimedOut)
-//      {
-//        //DEBUG!!
-//        //gl_pSerPort->printf("timed out with yaw = %3.2f, tgt = %3.2f, and match = %1.3f\n", IMUHdgValDeg, tgt_deg, curHdgMatchVal);
-//        //DEBUG!!
-//
-//        bResult = false;
-//        break;
-//      }
-//
-//      if (bDoneTurning)
-//      {
-//        //gl_pSerPort->printf("Completed turn with yaw = %3.2f, tgt = %3.2f, and match = %1.3f\n", IMUHdgValDeg, tgt_deg, curHdgMatchVal);
-//
-//        bResult = true;
-//        break;
-//      }
-//    }
-//  }
-//
-//  avgrate = avgrate / numrates;
-//
-//  //gl_pSerPort->printf("average turn rate = %2.1f\n", avgrate);
-//
-//  StopBothMotors();
-//  //delay(1000); //added 04/27/21 for debug
-//  return bResult;
 //}
-
-void InitHeadingHistoryArray()
-{
-  for (uint16_t i = 0; i < HEADING_HISTORY_ARRAY_SIZE; i++)
-  {
-    gl_HdgHistoryArray[i] = 0;
-  }
-
-}
 
 #pragma endregion HDG_BASED_TURN_SUPPORT
 
@@ -4379,7 +3925,7 @@ void UpdateAllEnvironmentParameters()
 
   //gl_AvgHeadingDeg = UpdateAvgHdgArray(IMUHdgValDeg);
 
-  //gl_pSerPort->printf("in UpdateAllEnv()\n");
+  //gl_pSerPort->printf("%lu: in UpdateAllEnv()\n", millis());
   //gl_pSerPort->printf("Front\tRear\tLeftCtr\tRtCtr\n");
   //gl_pSerPort->printf("%d\t%2.1f\t%2.1f\t%2.1f\n", gl_FrontCm, gl_RearCm, gl_LeftCenterCm, gl_RightCenterCm);
 
@@ -4389,6 +3935,31 @@ void UpdateAllEnvironmentParameters()
 
 //Step3: Update both front and rear variance calcs
   gl_Frontvar = CalcBruteFrontDistArrayVariance();//05/19/22 bugfix
+
+//Step4: 11/23/26 added obstacle/stuck_ahead checks
+#ifndef NO_STUCK
+  if (IsStuckAhead() &&
+    gl_AnomalyCode == AnomalyCode::ANOMALY_NONE &&
+    mSecSinceLastStuckAheadPrint >= STUCK_AHEAD_PRINT_INTERVAL_MSEC)
+  {
+    mSecSinceLastStuckAheadPrint = 0;
+    gl_pSerPort->printf("%lu: !Stuck_Ahead\n", millis());
+  }
+#endif // NO_STUCK
+
+#ifndef NO_OBSTACLE
+  if (IsObstacleAhead() &&
+    gl_AnomalyCode == AnomalyCode::ANOMALY_NONE &&
+    mSecSinceLastObstacleAheadPrint >= OBSTACLE_AHEAD_PRINT_INTERVAL_MSEC)
+  {
+    mSecSinceLastObstacleAheadPrint = 0;
+    gl_pSerPort->printf("%lu: !Obstacle_Ahead\n", millis());
+  }
+#endif // NO_OBSTACLE
+
+  //added 11/30/26
+  IsChargerConnected(gl_bChgConnect);//this updates gl_bChgConnect 
+
 }
 
 void SendTelemetry()
@@ -4404,20 +3975,24 @@ void SendTelemetry()
   //float rearVar = CalcBruteRearDistArrayVariance();
   float frontVar = CalcBruteFrontDistArrayVariance();
 #else
-  float rearVar = 0;
+  //float rearVar = 0;
+  float frontVar = 0;
 #endif // !VL53L1X
 
   //gl_pSerPort->printf("gl_FrontCm = %2.2f, CalcBruteRearDistArrayVariance() returned %2.2f\n", gl_FrontCm, rearVar);
   float BattV = GetVoltage(SW_BATT_VOLT_PIN);
-  float TopI = GetAmps(I_TOP_PIN);
+  //float TopI = GetAmps(I_TOP_PIN);
   float BotI = GetAmps(I_BOT_PIN);
   float ChgI = GetAmps(I_CHG_PIN);
+  float Pi5I = GetAmps(PI5_CURR_PIN);
 
   UpdateIMUHdgValDeg(); //updates IMUHdgValDeg
 
-  //const char* LoopTelemHdrStr = "Time\tBattV\tTopI\tBotI\tChgI\tFrontCm\tFrontVar\tHdg\t\tLspd\tRspd";
-  gl_pSerPort->printf("%lu\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%d\t\t%d\n", 
-    millis(), BattV, TopI, BotI, ChgI, gl_FrontCm, frontVar, IMUHdgValDeg, gl_Leftspeednum, gl_Rightspeednum);
+  //const char* LoopTelemHdrStr = "Time\tBattV\tPi5I\tBotI\tChgI\tFrontCm\tFrontVar\tHdg\t\tLspd\tRspd";
+  gl_pSerPort->println(LoopTelemHdrStr);
+  //gl_pSerPort->printf("%lu\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%d\t\t%d\n",
+  gl_pSerPort->printf("%lu\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t%2.2f\t\t%2.2f\t%d\t\t%d\n",
+    millis(), BattV, Pi5I, BotI, ChgI, gl_FrontCm, frontVar, IMUHdgValDeg, gl_Leftspeednum, gl_Rightspeednum);
 
 }
 
@@ -4433,6 +4008,19 @@ void trim_trailing(char* s)
   while (len > 0 && isspace((unsigned char)s[len - 1]))
     s[--len] = '\0';
 }
+
+bool PiPwrDownAckRcvd()
+{
+  return gl_bPiPwrDownAckRcvd;
+}
+
+void Pi5PowerEnable(bool bEnable)
+{
+  //gl_pSerPort->printf("In Pi5PowerEnable(%d) with gl_bPi5PreviousPowerState = %d\n", 
+  //  bEnable, gl_bPi5PreviousPowerState);
+  digitalWrite(PI5_POWER_CTRL_PIN, bEnable); //False/LOW disables power
+}
+
 #pragma endregion MISCELLANEOUS
 
 #pragma region RUN_TO_DAYLIGHT
@@ -4483,7 +4071,6 @@ void RunToDaylightV2(const char* anomalystr)
     Msec[i] = millis();
 
     //11/13/26 bugfix. now array_size and step_deg are independent
-    //SpinTurn(true, 360/ RUN_TO_DAYLIGHT_ARRAY_SIZE);
     SpinTurn(true, RUN_TO_DAYLIGHT_STEP_DEG);
   }
 
@@ -4511,9 +4098,7 @@ void RunToDaylightV2(const char* anomalystr)
   //  }
   //}
 
-  //gl_pSerPort->printf("!STUCK_AHEAD_SCAN_END\n");
   gl_pSerPort->printf("!%s_SCAN_END\n", anomalystr);
-  //gl_pSerPort->printf("There are %d lines with FrontD > MIN_RUN_TO_DAYLIGHT_DIST_CM\n", numfar);
 }
 
 //added 10/14/26. For now it just calls GetFrontDistCm().  Can add rear distance later
