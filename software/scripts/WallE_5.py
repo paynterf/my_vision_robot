@@ -483,6 +483,7 @@ def ota_watcher_loop():
                     last_mtime = current_mtime
 
                     # Stop nav FIRST so apply_nav_from_latest() cannot write 4/6/8
+                    # keep direct write — OTA is about to close serial; full enter_manual_mode() is unsafe
                     nav_enabled = False
                     last_nav_cmd_sent = None
                     telemetry_running = False
@@ -613,7 +614,7 @@ def apply_nav_from_latest():
         return
 
 
-    if not nav_enabled or latest_clearest is None:
+    if latest_clearest is None:
         return
     if ser is None or not ser.is_open:
         return
@@ -989,7 +990,7 @@ def send_nav_seq(steps, reason):
         wait = bool(token) and token[0].upper() in NAV_HANDSHAKE_PREFIXES
         if not send_nav_cmd(cmd, step_reason, force=True, wait=wait):
             log(f"SEQUENCE aborted at {cmd}")
-            nav_enabled = False
+            nav_enabled = False #keep direct write — sequence already failed; do not send more serial traffic
             break
 
 #added 09/29/26 to manage teensy heading telemetry and avoid race conditions with latest_imu_hdg
@@ -1177,10 +1178,7 @@ def perform_obstacle_recovery(active_anomaly: str = "obstacle_ahead"):
     stuck_ahead_event.clear()
 
     recovery_in_progress = False
-    nav_enabled = True
-    last_speed_increment = 0
-
-    log(f"{anomaly} recovery complete — resuming nav")
+    enter_auto_mode(f"{anomaly} recovery complete")
     return True
 
 def ensure_moving_before_tweak():
@@ -1209,7 +1207,7 @@ def prepare_for_power_down():
     last_speed_increment = 0
 
     # Exit autonomous modes
-    nav_enabled = False
+    nav_enabled = False # keep direct write — power-down path; minimal side effects required
     recovery_in_progress = False
     stuck_ahead_event.clear()
     obstacle_ahead_event.clear()
@@ -1345,7 +1343,8 @@ def main():
             if has_tty:
                 prompt()
 
-        apply_nav_from_latest()
+        if nav_enabled:
+            apply_nav_from_latest()
 
         # Stuck-ahead recovery (Teensy scan + Pi heading selection)
         if stuck_ahead_event.is_set():
@@ -1398,7 +1397,6 @@ def main():
             print("Entering MANUAL mode")
             enter_manual_mode("operator M / manual")
             last_repeat_cmd = None
-            nav_enabled = False
         elif low in ("auto", "nav"):
             log(f"Received {user}: Resuming AUTO navigation...")
             print("Resuming AUTO navigation...")
