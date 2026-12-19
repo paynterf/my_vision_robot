@@ -235,8 +235,9 @@ def telemetry_loop():
                             send_raw("!PI5_POWER_DISABLE_ACK")
                             # Teensy will cut power shortly after the ACK
 
-                        if body.startswith(("M ")):
-                           nav_enabled = False          
+                        # commented out 12/19/2026 no longer used
+                        # if body.startswith(("M ")):
+                        #    nav_enabled = False          
 
                         if body.startswith(("DONE ", "ACK ", "BUSY ")) or "!PI5_POWER_READY_ACK" in body:
                             teensy_events.put(body)
@@ -727,6 +728,7 @@ def enter_manual_mode(reason: str = "manual override"):
     nav_enabled = False
     last_nav_cmd_sent = None
     last_speed_increment = 0
+    send_raw("M")          # tell Teensy to enter ANOMALY_MANUAL_CONTROL
     send_raw("5")
     time.sleep(0.05)   # give the Teensy a moment to see it
     send_raw("5")      # second stop catches a mid-turn case
@@ -738,7 +740,7 @@ def enter_auto_mode(reason: str = "auto"):
     global nav_enabled, last_nav_cmd_sent, last_speed_increment
     nav_enabled = True
     last_nav_cmd_sent = None
-
+    send_raw("A")          # tell Teensy to clear ANOMALY_MANUAL_CONTROL
     send_raw("!RESET_FRONT_ARRAY")
     stuck_ahead_event.clear()
     obstacle_ahead_event.clear()
