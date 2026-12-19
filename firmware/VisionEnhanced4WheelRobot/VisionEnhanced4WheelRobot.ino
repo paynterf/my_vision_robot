@@ -24,7 +24,7 @@ extern "C"
 #pragma region DEFINES
 //02/29/16 hardware defines
 //#define HDG_ONLY //added 06/11/23
-#define NO_MOTORS
+//#define NO_MOTORS
 //#define NO_MPU6050 //added 01/23/22
 //#define IR_HOMING_ONLY
 //#define NO_FRONT_LIDAR
@@ -38,6 +38,7 @@ extern "C"
 //#define CHG_STATION_PID_TUNING_TEST //added 11/16/23 to document this testing block & then commented out -
 //#define FRONTBACKMOTION_TESTING_ONLY //added 11/16/23
 //#define NO_TELEMETRY //added 09/24/26
+//#define NO_PI5_PWR_MGMNT //added 12/12/26 to bypass Pi5 powerdown on charger connect
 
 #define __FILENAME__ (strrchr(__FILE__, '\\') ? strrchr(__FILE__, '\\') + 1 : __FILE__) //added 01/26/23 to extract pgm filename from full path
 #pragma endregion DEFINES
@@ -665,13 +666,13 @@ void loop()
   UpdateAllEnvironmentParameters(); //added 10/13/26
 
 //DEBUG!!
-  gl_pSerPort->printf
-  (
-    "ChgConn, CurrPwr, PrevPwr = %d, %s, %s\n",
-    gl_bChgConnect,
-    (digitalRead(PI5_POWER_CTRL_PIN) == 1 ? "ON" : "OFF"), //same as gl_bPi5CurrentPowerState
-    (gl_bPi5PreviousPowerState ? "OFF" : "ON")
-  );
+  //gl_pSerPort->printf
+  //(
+  //  "ChgConn, CurrPwr, PrevPwr = %d, %s, %s\n",
+  //  gl_bChgConnect,
+  //  (digitalRead(PI5_POWER_CTRL_PIN) == 1 ? "ON" : "OFF"), //same as gl_bPi5CurrentPowerState
+  //  (gl_bPi5PreviousPowerState ? "OFF" : "ON")
+  //);
 //DEBUG!!
 
 
@@ -3035,7 +3036,9 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
 
     else if (strcmp(buff, "!PI5_POWER_READY") == 0) //added 12/05/26
     {
+#ifndef NO_PI5_PWR_MGMNT
       gl_pSerPort->printf(F("%lu: !PI5_POWER_READY_ACK\n"), millis());
+#endif NO_PI5_PWR_MGMNT
       gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
       gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_NONE\n");
       InitFrontDistArray(); //added 10/28/26
@@ -4016,9 +4019,11 @@ bool PiPwrDownAckRcvd()
 
 void Pi5PowerEnable(bool bEnable)
 {
+#ifndef NO_PI5_PWR_MGMNT
   //gl_pSerPort->printf("In Pi5PowerEnable(%d) with gl_bPi5PreviousPowerState = %d\n", 
   //  bEnable, gl_bPi5PreviousPowerState);
   digitalWrite(PI5_POWER_CTRL_PIN, bEnable); //False/LOW disables power
+#endif
 }
 
 #pragma endregion MISCELLANEOUS
