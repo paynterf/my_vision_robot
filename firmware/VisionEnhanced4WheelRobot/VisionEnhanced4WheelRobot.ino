@@ -656,10 +656,11 @@ void loop()
   }
 
   //skip rest of loop() if in manual control
-  //if (gl_AnomalyCode == AnomalyCode::ANOMALY_MANUAL_CONTROL)
-  //{
-  //  return; //this returns to a hidden main() function, which calls loop() again
-  //}
+  if (gl_AnomalyCode == AnomalyCode::ANOMALY_MANUAL_CONTROL)
+  {
+    //gl_pSerPort->printf("Skipping rest of loop(): ANOMALY_MANUAL_CONTROL\n"); 
+    return; //this returns to a hidden main() function, which calls loop() again
+  }
 
   digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
 
@@ -3038,7 +3039,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
     {
 #ifndef NO_PI5_PWR_MGMNT
       gl_pSerPort->printf(F("%lu: !PI5_POWER_READY_ACK\n"), millis());
-#endif NO_PI5_PWR_MGMNT
+#endif //NO_PI5_PWR_MGMNT
       gl_AnomalyCode = AnomalyCode::ANOMALY_NONE;
       gl_pSerPort->printf("gl_AnomalyCode = AnomalyCode::ANOMALY_NONE\n");
       InitFrontDistArray(); //added 10/28/26
@@ -4070,6 +4071,12 @@ void RunToDaylightV2(const char* anomalystr)
 
     //get current environmental variables
     UpdateAllEnvironmentParameters();
+
+    if (gl_AnomalyCode == AnomalyCode::ANOMALY_MANUAL_CONTROL)
+    {
+      gl_pSerPort->printf("Skipping rest of scan: ANOMALY_MANUAL_CONTROL\n"); 
+      return;
+    }
 
     Hdg[i] = IMUHdgValDeg;
     FrontD[i] = gl_FrontCm;
