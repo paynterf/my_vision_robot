@@ -640,6 +640,46 @@ void setup()
 void loop()
 {
   CheckForUserInput();
+  UpdateAllEnvironmentParameters(); //added 10/13/26
+
+  //added 11/30/26
+  //12/24/26 moved above manual control loop exit so will always run
+  if (gl_bChgConnect && digitalRead(PI5_POWER_CTRL_PIN) == HIGH)
+  {
+    //charger is connected - tell the Pi5 to shut down gracefully
+    gl_pSerPort->printf("!PI5_POWER_DISABLE\n"); //picked up by WallE_5.py telemetry_loop()
+
+    //Wait up to PI5_POWERDOWN_WAIT_SEC for !PI_POWER_DISABLE_ACK, then disable power
+    time_t wait_start_time = now();
+    while (now() - wait_start_time < PI5_POWERDOWN_WAIT_SEC && !PiPwrDownAckRcvd())
+    {
+      gl_pSerPort->printf("%lu: Waiting for !PI5_POWER_DISABLE_ACK from Pi5\n", millis());
+
+      CheckForUserInput();
+      delay(1000);
+    }
+
+    //at this point, ACK has been received or timeout has occurred 
+    if (PiPwrDownAckRcvd())
+    {
+      gl_pSerPort->printf("!PI5_POWER_DISABLE_ACK received from Pi5 - Disabling Pi5 Power\n");
+    }
+    else
+    {
+      Serial.printf("No ACK received from Pi5 Shutting down anyway\n");
+
+    }
+
+    Pi5PowerEnable(false); //LOW disables power
+    gl_pSerPort->printf("Pi5 shut down at %d:%d:%d\n", hour(), minute(), second());
+    gl_bPi5CurrentPowerState = gl_bPi5PreviousPowerState = false; //need this for power-up mgmnt
+
+    MonitorChargeUntilDone();//this blocks until charge is complete
+    gl_pSerPort->printf("Pi5 started up at %d:%d:%d\n", hour(), minute(), second());
+    Pi5PowerEnable(true); //true/HIGH enables power
+
+    gl_bPi5CurrentPowerState = true; //need this for power-up comms spam suppression
+  }
 
   if (mSecSinceLastTelemetryUpdate >= TELEMETRY_PRINT_INTERVAL_MSEC)
   {
@@ -664,7 +704,6 @@ void loop()
 
   digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
 
-  UpdateAllEnvironmentParameters(); //added 10/13/26
 
 //DEBUG!!
   //gl_pSerPort->printf
@@ -677,43 +716,6 @@ void loop()
 //DEBUG!!
 
 
-  //added 11/30/26
-  if (gl_bChgConnect && digitalRead(PI5_POWER_CTRL_PIN) == HIGH)
-  {
-    //charger is connected - tell the Pi5 to shut down gracefully
-    gl_pSerPort->printf("!PI5_POWER_DISABLE\n"); //picked up by WallE_5.py telemetry_loop()
-
-    //Wait up to PI5_POWERDOWN_WAIT_SEC for !PI_POWER_DISABLE_ACK, then disable power
-    time_t wait_start_time = now();
-    while (now()-wait_start_time < PI5_POWERDOWN_WAIT_SEC && !PiPwrDownAckRcvd())
-    {
-      gl_pSerPort->printf("%lu: Waiting for !PI5_POWER_DISABLE_ACK from Pi5\n", millis()); 
-
-      CheckForUserInput();
-      delay(1000);
-    }
-
-    //at this point, ACK has been received or timeout has occurred 
-    if (PiPwrDownAckRcvd())
-    {
-      gl_pSerPort->printf("!PI5_POWER_DISABLE_ACK received from Pi5 - Disabling Pi5 Power\n"); 
-    }
-    else
-    {
-      Serial.printf("No ACK received from Pi5 Shutting down anyway\n");
-
-    }
-
-    Pi5PowerEnable(false); //LOW disables power
-    gl_pSerPort->printf("Pi5 shut down at %d:%d:%d\n", hour(), minute(), second());
-    gl_bPi5CurrentPowerState = gl_bPi5PreviousPowerState = false; //need this for power-up mgmnt
-    
-    MonitorChargeUntilDone();//this blocks until charge is complete
-    gl_pSerPort->printf("Pi5 started up at %d:%d:%d\n", hour(), minute(), second());
-    Pi5PowerEnable(true); //true/HIGH enables power
-
-    gl_bPi5CurrentPowerState = true; //need this for power-up comms spam suppression
-  }
 
 
 
@@ -2133,7 +2135,7 @@ bool IsChargerConnected(bool& curState)
   //  10/02/23 - chg input param from bool to bool& to synch output & gl_bChgConnected states
 
   uint16_t  adval = (uint16_t)analogRead(CHG_CONNECT_PIN);
-  //gl_pSerPort->printf("%lu: IsChargerConnected - adval = %d\n", millis(), adval);
+  gl_pSerPort->printf("%lu: IsChargerConnected - adval = %d\n", millis(), adval);
 
   if (adval <= CHG_CONNECTED_AVG_THRESHOLD) //low means 'connected'
   {
@@ -2148,8 +2150,8 @@ bool IsChargerConnected(bool& curState)
     //  millis(), curState, adval, CHG_CONNECTED_AVG_THRESHOLD, CHG_DISCONNECTED_AVG_THRESHOLD, retStatus);
   }
 
-  //gl_pSerPort->printf("%lu: curState = %d, adval = %d, ConThresh = %d, disConThresh = %d chgconnect = %d\n",
-  //  millis(), curState, adval, CHG_CONNECTED_AVG_THRESHOLD, CHG_DISCONNECTED_AVG_THRESHOLD, gl_bChgConnect);
+  gl_pSerPort->printf("%lu: curState = %d, adval = %d, ConThresh = %d, disConThresh = %d chgconnect = %d\n",
+    millis(), curState, adval, CHG_CONNECTED_AVG_THRESHOLD, CHG_DISCONNECTED_AVG_THRESHOLD, gl_bChgConnect);
 
   return curState;//11/2/23 now gl_bChgConnected & ret val are synched for all three cases
 }
@@ -2505,7 +2507,7 @@ bool CheckForUserInput()
 
 
     // say what you got: rev 09/25/26 to show entire string
-    Serial.printf("\n%lu: in CheckForUserInput got %s from Serial\n", millis(), buff);
+    gl_pSerPort->printf("\n%lu: in CheckForUserInput got %s from Serial\n", millis(), buff);
 
     retval = CheckForUserInput(buff); //09/25/26 rev to pass entire input string
   }
@@ -2551,7 +2553,7 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
 
   //gl_pSerPort->printf("%lu: CheckForUserInput(%s)\n", millis(), buff);
 
-  //gl_pSerPort->printf("top of switch: buff[0] = %c\n", buff[0]);
+  gl_pSerPort->printf("top of switch: buff[0] = %c, connect = %d, currpwrstate = %d, prevpwrstate = %d\n",buff[0], gl_bChgConnect, gl_bPi5CurrentPowerState, gl_bPi5PreviousPowerState);
 
   //12/05/26 added to kill spam from Pi5 when it is transitioning from OFF to ON
   // note that this condition occurs ONLY when gl_bChgConnect == false &&
@@ -2576,7 +2578,8 @@ bool CheckForUserInput(char* buff) //09/25/26 rev to pass entire input string
   case 'U':   //  10/31/26 rev to use Serial1 only for the 'U' case
 #pragma region FIRMWARE_UPDATE_MAIN
     StopBothMotors();
-    Serial1.printf(F("Start Program Update - Send new HEX file!\n"));
+    //Serial1.printf(F("Start Program Update - Send new HEX file!\n"));
+    gl_pSerPort->printf(F("Start Program Update - Send new HEX file!\n"));
 
     if (firmware_buffer_init(&buffer_addr, &buffer_size) == 0)
     {
