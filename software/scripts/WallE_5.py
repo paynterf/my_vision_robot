@@ -1150,7 +1150,29 @@ def perform_obstacle_recovery(active_anomaly: str = "obstacle_ahead"):
     ], "pre-scan backup")
 
     send_nav_cmd(f"!{anomaly}_SCAN", "start Teensy scan", force=True, wait=False)
-    if not scan_ready.wait(timeout=45):
+    #if not scan_ready.wait(timeout=45):
+        # Interruptible wait for scan (also watches for operator M)
+    scan_deadline = time.time() + 45
+    scan_aborted = False
+    while time.time() < scan_deadline:
+        if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+            user = sys.stdin.readline().strip().lower()
+            if user in ("m", "cmd", "manual"):
+                send_raw("M")
+                enter_manual_mode("operator M during scan wait")
+                scan_aborted = True
+                break
+            if user in ("5", "stop"):
+                send_raw("5")
+                log("Operator STOP during scan wait")
+                scan_aborted = True
+                break
+        if scan_ready.wait(timeout=0.2):
+            break
+    if scan_aborted:
+        recovery_in_progress = False
+        return False
+    if not scan_ready.is_set():
         log("scan timed out")
     else:
         scan_ready.clear()
@@ -1160,6 +1182,9 @@ def perform_obstacle_recovery(active_anomaly: str = "obstacle_ahead"):
 
         send_nav_cmd(f"T{best_hdg:.1f}", "turn to recovery heading",
                     force=True, wait=True)
+        if not nav_enabled:          # aborted by M during the turn
+            recovery_in_progress = False
+            return False
 
         send_nav_seq([
             ("5", "stop"),
@@ -1168,6 +1193,10 @@ def perform_obstacle_recovery(active_anomaly: str = "obstacle_ahead"):
             ("!FORWARD", "forward")#,
             # ("8", "speed up")
         ], "restart navigation")
+        
+        if not nav_enabled:              # aborted during the restart sequence
+            recovery_in_progress = False
+            return False
                     
     # Clear whichever event we just handled, plus any that arrived during the scan/turn
     # if active_anomaly == "obstacle_ahead":
